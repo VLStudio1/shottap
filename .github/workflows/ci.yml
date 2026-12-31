@@ -17,9 +17,11 @@ permissions:
 
 jobs:
   test:
-    name: Test (${{ matrix.os }})
+    # Branch protection requires a check named exactly "Test".
+    name: ${{ matrix.os == 'windows-latest' && 'Test' || format('Test ({0})', matrix.os) }}
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
         os: [windows-latest, macos-15]
 

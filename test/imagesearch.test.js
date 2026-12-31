@@ -457,6 +457,8 @@ test("library candidates hash from their thumbnail when one exists", async () =>
 test("helpers: image extensions and path equality", () => {
   assert.equal(imagesearch.hasImageExtension("photo.PNG"), true);
   assert.equal(imagesearch.hasImageExtension("clip.webm"), false);
-  assert.equal(imagesearch.samePath("C:/Users/a/pic.png", "c:\\users\\A\\pic.png"), true);
+  // Only Windows folds case and treats both slashes as separators.
+  assert.equal(imagesearch.samePath("C:/Users/a/pic.png", "c:\\users\\A\\pic.png"), process.platform === "win32");
+  assert.equal(imagesearch.samePath("C:/a/b/../pic.png", "C:/a/pic.png"), true);
   assert.equal(imagesearch.samePath("C:/a/pic.png", "C:/a/other.png"), false);
 });

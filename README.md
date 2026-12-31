@@ -54,6 +54,7 @@ ShotTap is built for people who capture often and want the app to stay out of th
 - Bulk selection with checkboxes or click-and-drag in Captures and Recordings
 - Clear Recordings moves all saved recordings to Trash, including items hidden by filters
 - Grid and list layouts
+- Single-click picture preview with zoom and pan
 - Get Info overlay with a preview and file details
 
 ### Reverse Search

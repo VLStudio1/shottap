@@ -152,6 +152,10 @@
   let infoTrigger = null;
   let selectionDrag = null;
   let suppressDragClick = false;
+  let previewTimer = null;
+  let clickedItem = null;
+  const PREVIEW_DELAY = 250;
+  const DOUBLE_CLICK_TIME = 500;
 
   // -------------------------------------------------------------------------
   // Derived data
@@ -1158,12 +1162,114 @@
   // -------------------------------------------------------------------------
   // Capture information
   // -------------------------------------------------------------------------
-  function openItemInfo(item) {
+  function cancelPreview() {
+    clearTimeout(previewTimer);
+    previewTimer = null;
+  }
+
+  // Wait briefly so a double click opens the default app without flashing the
+  // preview first. A slower second click is handled by the dialog itself.
+  function schedulePreview(id) {
+    cancelPreview();
+    const view = state.view;
+    clickedItem = { id, at: performance.now() };
+    previewTimer = setTimeout(() => {
+      previewTimer = null;
+      const item = state.items.find((entry) => entry.id === id);
+      if (item && state.view === view && !openMenu && !window.SCEditor.isOpen()) {
+        openItemInfo(item, { previewOnly: true });
+      }
+    }, PREVIEW_DELAY);
+  }
+
+  // Zoom is relative to the fitted picture, so 1 always means "whole picture".
+  const ZOOM_MIN = 0.25;
+  const ZOOM_MAX = 8;
+  let previewZoom = null;
+
+  function applyPreviewZoom(zoom = previewZoom?.zoom, anchor = { x: 0, y: 0 }) {
+    const view = previewZoom;
+    if (!view) return;
+
+    const next = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, zoom));
+    const ratio = next / view.zoom;
+    const limitX = Math.max(0, (view.image.offsetWidth * next - view.viewport.clientWidth) / 2);
+    const limitY = Math.max(0, (view.image.offsetHeight * next - view.viewport.clientHeight) / 2);
+    view.x = Math.max(-limitX, Math.min(limitX, anchor.x - (anchor.x - view.x) * ratio));
+    view.y = Math.max(-limitY, Math.min(limitY, anchor.y - (anchor.y - view.y) * ratio));
+    view.zoom = next;
+    view.image.style.transform = `translate(${view.x}px, ${view.y}px) scale(${next})`;
+    view.viewport.classList.toggle("can-pan", limitX > 0 || limitY > 0);
+    elements.infoDialog.querySelector("[data-zoom-level]").textContent = `${Math.round(next * 100)}%`;
+  }
+
+  function panPreview(dx, dy) {
+    previewZoom.x += dx;
+    previewZoom.y += dy;
+    applyPreviewZoom();
+  }
+
+  function zoomPreview(command) {
+    if (command === "in") applyPreviewZoom(previewZoom.zoom * 1.25);
+    else if (command === "out") applyPreviewZoom(previewZoom.zoom / 1.25);
+    else applyPreviewZoom(1);
+  }
+
+  function setupPreviewZoom() {
+    const viewport = elements.infoDialog.querySelector(".info-preview");
+    const image = viewport.querySelector("img");
+    previewZoom = { viewport, image, zoom: 1, x: 0, y: 0 };
+    let drag = null;
+
+    viewport.addEventListener("wheel", (event) => {
+      event.preventDefault();
+      const box = viewport.getBoundingClientRect();
+      applyPreviewZoom(previewZoom.zoom * Math.exp(-event.deltaY * 0.002), {
+        x: event.clientX - box.left - box.width / 2,
+        y: event.clientY - box.top - box.height / 2
+      });
+    }, { passive: false });
+    viewport.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+      viewport.setPointerCapture(event.pointerId);
+    });
+    viewport.addEventListener("pointermove", (event) => {
+      if (!drag || event.pointerId !== drag.id) return;
+      const dx = event.clientX - drag.x;
+      const dy = event.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+      drag = { id: drag.id, x: event.clientX, y: event.clientY, moved: true };
+      clickedItem = null;
+      viewport.classList.add("panning");
+      panPreview(dx, dy);
+    });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      viewport.addEventListener(type, () => {
+        drag = null;
+        viewport.classList.remove("panning");
+      });
+    }
+  }
+
+  elements.infoDialog.addEventListener("keydown", (event) => {
+    if (!previewZoom) return;
+    const zoomKeys = { "+": "in", "=": "in", "-": "out", "0": "fit" };
+    const panKeys = { ArrowLeft: [60, 0], ArrowRight: [-60, 0], ArrowUp: [0, 60], ArrowDown: [0, -60] };
+    if (zoomKeys[event.key]) zoomPreview(zoomKeys[event.key]);
+    else if (panKeys[event.key]) panPreview(...panKeys[event.key]);
+    else return;
+    event.preventDefault();
+  });
+
+  function openItemInfo(item, { previewOnly = false } = {}) {
+    cancelPreview();
     const dialog = elements.infoDialog;
     if (dialog.open) return;
 
     infoItemId = item.id;
-    infoTrigger = elements.main.querySelector(`[data-menu="${CSS.escape(item.id)}"]`);
+    infoTrigger = elements.main.querySelector(`[${previewOnly ? "data-id" : "data-menu"}="${CSS.escape(item.id)}"]`);
+    dialog.classList.toggle("preview-only", previewOnly);
     const isVideo = item.type === "video";
     const version = item.editedAt || item.createdAt;
     const inTrash = Boolean(item.trashedAt);
@@ -1173,7 +1279,9 @@
 
     const preview = isVideo
       ? `<video src="${format.mediaUrl(item.relPath, version)}" controls preload="metadata" ${item.thumb ? `poster="${format.mediaUrl(item.thumb, version)}"` : ""}></video>`
-      : `<img src="${format.mediaUrl(item.relPath, version)}" alt="${format.escapeHtml(item.name)}" />`;
+      : `<img src="${format.mediaUrl(item.relPath, version)}" alt="${format.escapeHtml(item.name)}" draggable="false" />`;
+    const zoomable = previewOnly && !isVideo;
+    dialog.classList.toggle("zoomable", zoomable);
 
     dialog.innerHTML = `
       <div class="info-head">
@@ -1181,12 +1289,16 @@
           <h2 id="infoTitle">${format.escapeHtml(item.name)}</h2>
           <p>${format.escapeHtml(item.format)} ${isVideo ? "video" : "image"}${inTrash ? " · in Trash" : ""}</p>
         </div>
-        <form method="dialog">
-          <button class="icon-button" type="submit" aria-label="Close Get Info" title="Close Get Info" autofocus>${icons.icon("close", { size: 16 })}</button>
+        <form class="info-controls" method="dialog">
+          ${zoomable ? `<button class="button small" type="button" data-zoom="out" aria-label="Zoom out" title="Zoom out (-)">−</button>
+          <span class="zoom-level" data-zoom-level role="status">100%</span>
+          <button class="button small" type="button" data-zoom="in" aria-label="Zoom in" title="Zoom in (+)">+</button>
+          <button class="button small" type="button" data-zoom="fit" title="Fit to window (0)">Fit</button>` : ""}
+          <button class="icon-button" type="submit" aria-label="Close" title="Close" autofocus>${icons.icon("close", { size: 16 })}</button>
         </form>
       </div>
       <div class="info-preview">${preview}</div>
-      <dl class="detail-list">
+      ${previewOnly ? "" : `<dl class="detail-list">
         <div class="detail-row"><dt>Captured</dt><dd>${format.relativeDate(item.createdAt)}</dd></div>
         ${isVideo ? `<div class="detail-row"><dt>Duration</dt><dd>${format.duration(item.durationMs)}</dd></div>` : ""}
         <div class="detail-row"><dt>Method</dt><dd>${format.sourceLabel(item.source)}</dd></div>
@@ -1194,8 +1306,9 @@
         <div class="detail-row"><dt>File size</dt><dd>${format.fileSize(item.size)}</dd></div>
         ${item.editedAt ? `<div class="detail-row"><dt>Edited</dt><dd>${format.relativeDate(item.editedAt)}</dd></div>` : ""}
         <div class="detail-row"><dt>Saved to</dt><dd class="path" title="${format.escapeHtml(fullPath)}">${format.escapeHtml(fullPath)}</dd></div>
-      </dl>`;
+      </dl>`}`;
     dialog.showModal();
+    if (zoomable) setupPreviewZoom();
   }
 
   function isInfoBackdrop(event) {
@@ -1210,6 +1323,20 @@
     pressedInfoBackdrop = isInfoBackdrop(event);
   });
   elements.infoDialog.addEventListener("click", (event) => {
+    const previous = clickedItem;
+    clickedItem = null;
+    if (previous && elements.infoDialog.classList.contains("preview-only") && event.detail > 0 &&
+      performance.now() - previous.at < DOUBLE_CLICK_TIME) {
+      const item = state.items.find((entry) => entry.id === previous.id);
+      if (item && !item.trashedAt) {
+        event.preventDefault();
+        elements.infoDialog.close();
+        api.library.open(item.id);
+        return;
+      }
+    }
+    const zoomButton = event.target.closest("[data-zoom]");
+    if (zoomButton && previewZoom) zoomPreview(zoomButton.dataset.zoom);
     if (pressedInfoBackdrop && isInfoBackdrop(event)) elements.infoDialog.close();
     pressedInfoBackdrop = false;
   });
@@ -1217,6 +1344,7 @@
     if (elements.infoDialog.open) return;
 
     elements.infoDialog.innerHTML = "";
+    previewZoom = null;
     const trigger = infoTrigger?.isConnected ? infoTrigger
       : infoItemId && elements.main.querySelector(`[data-menu="${CSS.escape(infoItemId)}"]`);
     (trigger || elements.main).focus({ preventScroll: true });
@@ -1476,9 +1604,13 @@
   }
 
   elements.main.addEventListener("pointerdown", (event) => {
-    const surface = event.target.closest(".media-selection");
+    // A drag may start anywhere below the library toolbar, not only on an item.
+    const surface = elements.main.querySelector(".media-selection");
     if (selectionDrag || !surface || event.button !== 0 || event.pointerType === "touch" ||
-      event.target.closest("button, input, a")) return;
+      event.target.closest("button, input, select, a, .selection-toolbar")) return;
+    const onScrollbar = event.clientX >= elements.main.getBoundingClientRect().left + elements.main.clientWidth;
+    const toolbarBottom = elements.main.querySelector(".view-head").getBoundingClientRect().bottom;
+    if (onScrollbar || event.clientY < toolbarBottom) return;
 
     selectionDrag = {
       surface, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
@@ -1487,7 +1619,10 @@
     };
   });
 
-  window.addEventListener("pointerdown", () => { suppressDragClick = false; }, true);
+  window.addEventListener("pointerdown", () => {
+    suppressDragClick = false;
+    cancelPreview();
+  }, true);
   window.addEventListener("pointermove", (event) => {
     const drag = selectionDrag;
     if (!drag || event.pointerId !== drag.pointerId) return;
@@ -1562,6 +1697,14 @@
       return;
     }
     const target = event.target;
+
+    if (state.checkedIds.size && !target.closest(
+      "[data-id], button, input, select, label, a, dialog, .selection-toolbar, .context-menu, .toast-host, .overlay"
+    )) {
+      state.checkedIds.clear();
+      syncCheckedItems();
+      syncSelectionToolbar();
+    }
 
     const menuButton = target.closest("[data-menu]");
 
@@ -1771,6 +1914,10 @@
         return;
       }
 
+      if (card.matches(".media-card, .media-row") && event.detail < 2 && !event.shiftKey &&
+        !target.closest("button, input, a")) {
+        schedulePreview(card.dataset.id);
+      }
     }
   });
 
@@ -2001,6 +2148,7 @@
   });
 
   window.addEventListener("keydown", async (event) => {
+    cancelPreview();
     if (elements.infoDialog.open) return;
     if (state.listeningAction) {
       if (event.key !== "Escape" && event.target.matches?.("[data-shortcut-text], [data-shortcut-entry] button")) {
@@ -2049,6 +2197,7 @@
   });
 
   window.addEventListener("blur", () => {
+    cancelPreview();
     closeMenu();
     finishSelectionDrag(true);
     if (state.listeningAction) {
@@ -2058,6 +2207,7 @@
   });
   window.addEventListener("resize", () => {
     closeMenu();
+    applyPreviewZoom();
     finishSelectionDrag(true);
   });
 

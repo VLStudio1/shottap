@@ -10,7 +10,8 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 
 ### Added
 
-- Select multiple screenshots or recordings with checkboxes or a click-and-drag rectangle, then copy them or move them to Trash.
+- Click a capture or recording to preview it in an overlay. Zoom screenshots with the mouse wheel or buttons, and drag to move around. Double-click still opens it in the default app.
+- Select multiple screenshots or recordings with checkboxes or a click-and-drag rectangle, then copy them or move them to Trash. Start the drag anywhere below the library toolbar, and click away to deselect.
 - Clear all recordings from the Recordings view and restore them from Trash.
 - Copy the newest saved screenshot with a customizable global shortcut.
 - Check the latest published GitHub release from About ShotTap.

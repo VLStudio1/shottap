@@ -800,6 +800,105 @@ async function run(deps) {
     });
   }
 
+  await step("Drag selection starts anywhere below the library toolbar", async () => {
+    const run = (script) => mainWindow.webContents.executeJavaScript(script);
+    const selected = () => run("Array.from(window.__shottapTest.state.checkedIds)");
+    const send = (type, point, held) => mainWindow.webContents.sendInputEvent({
+      type, button: "left", clickCount: 1, x: Math.round(point.x), y: Math.round(point.y), modifiers: held ? ["leftButtonDown"] : []
+    });
+    const drag = async (from, to) => {
+      send("mouseMove", from);
+      send("mouseDown", from, true);
+      for (let part = 1; part <= 6; part += 1) {
+        await wait(25);
+        send("mouseMove", { x: from.x + (to.x - from.x) * part / 6, y: from.y + (to.y - from.y) * part / 6 }, true);
+      }
+      await wait(80);
+      send("mouseUp", to);
+      await wait(400);
+    };
+    const original = mainWindow.getBounds();
+    try {
+      mainWindow.focus();
+      mainWindow.setBounds({ ...original, height: 1000 });
+      await wait(400);
+      for (const view of ["captures", "recordings"]) {
+        for (const layout of ["grid", "list"]) {
+          const geometry = async () => {
+            await run(`(() => {
+              window.__shottapTest.navigate("captures");
+              window.__shottapTest.navigate("${view}");
+              document.querySelector('[data-layout="${layout}"]').click();
+              document.getElementById("main").scrollTo({ top: 1e6, behavior: "instant" });
+              window.__shottapTest.state.checkedIds.clear();
+            })()`);
+            await wait(150);
+            return run(`(() => {
+              const main = document.getElementById("main").getBoundingClientRect();
+              const bar = document.querySelector("#main .library-toolbar, #main .view-head").getBoundingClientRect();
+              const items = [...document.querySelectorAll(".media-selection [data-id]")].map((node) => {
+                const box = node.getBoundingClientRect();
+                return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+              });
+              return { left: main.left, bottom: main.bottom, barBottom: bar.bottom, items };
+            })()`);
+          };
+          let place = await geometry();
+          assert(place.items.length >= 2, `${view} needs two items`);
+          const label = `${view} ${layout}`;
+          const last = place.items[place.items.length - 1];
+          const previous = place.items[place.items.length - 2];
+
+          await drag(previous, last);
+          assert((await selected()).length >= 2, `${label}: dragging from one item to the next did not select both`);
+
+          assert(await run("document.querySelectorAll('.item-checkbox:checked').length >= 2 && !document.querySelector('[data-selection-toolbar]').hidden"),
+            `${label}: the selection did not survive releasing the drag`);
+          const press = async (point) => {
+            send("mouseDown", point, true);
+            send("mouseUp", point);
+            await wait(150);
+          };
+          const cleared = () => run(`window.__shottapTest.state.checkedIds.size === 0 &&
+            !document.querySelector(".item-checkbox:checked") && document.querySelector("[data-selection-toolbar]").hidden`);
+          await run(`document.querySelector("[data-selection-count]").click()`);
+          assert(!(await cleared()), `${label}: clicking the selection toolbar deselected`);
+          await press({ x: place.left + 8, y: place.bottom - 8 });
+          assert(await cleared(), `${label}: clicking an empty spot did not deselect`);
+          await run(`document.querySelector(".item-checkbox").click()`);
+          assert(!(await cleared()), `${label}: the checkbox did not select`);
+          await run(`document.querySelector("#main .view-title h1").click()`);
+          assert(await cleared(), `${label}: clicking away in the header did not deselect`);
+
+          place = await geometry();
+          await drag({ x: place.left + 8, y: place.bottom - 8 }, { x: last.x, y: previous.y });
+          assert((await selected()).length >= 1, `${label}: dragging up from the space below did nothing`);
+
+          place = await geometry();
+          await drag({ x: place.left + 6, y: last.y }, { x: last.x, y: last.y - 4 });
+          assert((await selected()).length >= 1, `${label}: dragging in from the side did nothing`);
+          assert(await run("!document.querySelector('.selection-rectangle') && getSelection().isCollapsed"), `${label}: the drag left a box or selected text`);
+          await wait(300);
+          assert(await run("!document.getElementById('infoDialog').open"), `${label}: a drag opened the preview`);
+
+          await geometry();
+          const title = await run(`(() => {
+            document.getElementById("main").scrollTo({ top: 0, behavior: "instant" });
+            const heading = document.querySelector("#main .view-title h1, #main .library-toolbar h1, #main .library-toolbar h2").getBoundingClientRect();
+            return { x: heading.left + 10, y: heading.top + heading.height / 2 };
+          })()`);
+          await drag(title, { x: title.x + 200, y: title.y + 200 });
+          assert((await selected()).length === 0, `${label}: a drag from the toolbar started a selection`);
+        }
+      }
+    } finally {
+      mainWindow.setBounds(original);
+      await run("window.__shottapTest.state.checkedIds.clear(); window.__shottapTest.navigate('captures'); document.querySelector('[data-layout=\"grid\"]').click();");
+      await wait(300);
+    }
+    return "captures and recordings, grid and list: item, below and side starts worked, toolbar did not, clicking away deselected";
+  });
+
   await step("Clear Recordings includes filtered-out videos and keeps screenshots", async () => {
     const videos = library.list().filter((item) => item.type === "video" && !item.trashedAt);
     const images = library.list().filter((item) => item.type === "image" && !item.trashedAt);
@@ -906,15 +1005,13 @@ async function run(deps) {
   // ---- renderer ----------------------------------------------------------
   const views = ["captures", "recordings", "clipboard", "favorites", "trash", "similar", "editor", "hotkeys", "general", "appearance", "about"];
 
-  await step("Get Info opens only from the menu and dismisses on the backdrop", async () => {
+  await step("Get Info opens from the menu and dismisses on the backdrop", async () => {
     const run = (script) => mainWindow.webContents.executeJavaScript(script);
     mainWindow.focus();
     await run(`(() => {
       window.__shottapTest.navigate("captures");
       document.querySelector('[data-layout="grid"]').click();
-      document.querySelector(".media-card").click();
     })()`);
-    assert(await run("!document.getElementById('infoDialog').open"), "a single click opened the overlay");
     const opened = await run(`(() => {
       const button = document.querySelector(".media-card [data-menu]");
       const width = document.getElementById("main").clientWidth;
@@ -937,7 +1034,119 @@ async function run(deps) {
     mainWindow.webContents.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
     mainWindow.webContents.sendInputEvent({ type: "keyUp", keyCode: "Escape" });
     await waitFor("Escape to close Get Info", () => run("!document.getElementById('infoDialog').open"));
-    return "single click left the grid in place, and menu, backdrop and Escape worked";
+    return "menu, backdrop and Escape worked without shifting the grid";
+  });
+
+  await step("Single click previews a capture and double click opens it", async () => {
+    const run = (script) => mainWindow.webContents.executeJavaScript(script);
+    const { shell } = require("electron");
+    const openPath = shell.openPath;
+    const opened = [];
+    shell.openPath = async (filePath) => { opened.push(filePath); return ""; };
+    const click = (point, clickCount = 1) => {
+      for (const type of ["mouseDown", "mouseUp"]) {
+        mainWindow.webContents.sendInputEvent({ type, button: "left", clickCount, ...point });
+      }
+    };
+    const isOpen = () => run("document.getElementById('infoDialog').open");
+    try {
+      mainWindow.focus();
+      for (const layout of ["grid", "list"]) {
+        const target = await run(`(() => {
+          window.__shottapTest.navigate("captures");
+          document.querySelector('[data-layout="${layout}"]').click();
+          const card = document.querySelector(".media-selection [data-id]");
+          card.scrollIntoView({ block: "center", behavior: "instant" });
+          const box = card.getBoundingClientRect();
+          return { id: card.dataset.id, x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) };
+        })()`);
+        const point = { x: target.x, y: target.y };
+        const expected = library.pathFor(target.id);
+
+        await wait(700);
+        click(point);
+        await waitFor("the picture preview", () => run(`(() => {
+          const dialog = document.getElementById("infoDialog");
+          const image = dialog.querySelector("img");
+          const box = dialog.getBoundingClientRect();
+          return dialog.open && dialog.classList.contains("preview-only") && !dialog.querySelector(".detail-list") &&
+            image.complete && image.naturalWidth > 0 && image.getBoundingClientRect().width > 300 &&
+            box.left >= 12 && box.right <= innerWidth - 12 && box.top >= 12 && box.bottom <= innerHeight - 12;
+        })()`));
+        assert(opened.length === 0, "a single click opened the default app");
+        await captureWindow(mainWindow, `preview-${layout}.png`);
+        await wait(600);
+
+        const view = () => run(`(() => {
+          const viewport = document.querySelector("#infoDialog .info-preview");
+          const box = viewport.getBoundingClientRect();
+          const image = viewport.querySelector("img").getBoundingClientRect();
+          return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2),
+            left: image.left, top: image.top, width: image.width,
+            level: document.querySelector("[data-zoom-level]").textContent };
+        })()`);
+        const fitted = await view();
+        const cursor = { x: fitted.x + 60, y: fitted.y + 30 };
+        for (let turn = 0; turn < 4; turn += 1) {
+          mainWindow.webContents.sendInputEvent({ type: "mouseWheel", deltaX: 0, deltaY: 240, canScroll: true, ...cursor });
+          await wait(60);
+        }
+        await waitFor("the wheel to zoom in", async () => (await view()).width > fitted.width * 1.5);
+        await wait(300);
+        const zoomed = await view();
+        const before = (cursor.x - fitted.left) / fitted.width;
+        const after = (cursor.x - zoomed.left) / zoomed.width;
+        assert(Math.abs(before - after) < 0.02, "zooming did not stay under the cursor");
+
+        const move = (type, x, y) => mainWindow.webContents.sendInputEvent({
+          type, button: "left", clickCount: 1, x, y, modifiers: type === "mouseMove" ? ["leftButtonDown"] : []
+        });
+        move("mouseDown", fitted.x, fitted.y);
+        await wait(60);
+        move("mouseMove", fitted.x + 40, fitted.y + 20);
+        await wait(60);
+        move("mouseMove", fitted.x + 80, fitted.y + 40);
+        await wait(60);
+        move("mouseUp", fitted.x + 80, fitted.y + 40);
+        await wait(100);
+        const panned = await view();
+        assert(Math.abs(panned.left - zoomed.left - 80) < 2 && Math.abs(panned.top - zoomed.top - 40) < 2,
+          `dragging moved the picture by ${panned.left - zoomed.left}, ${panned.top - zoomed.top}`);
+        assert(await isOpen() && opened.length === 0, "dragging closed the preview or opened the file");
+        await captureWindow(mainWindow, `preview-${layout}-zoomed.png`);
+
+        await run(`document.querySelector('[data-zoom="fit"]').click()`);
+        assert(Math.abs((await view()).width - fitted.width) < 1, "Fit did not restore the whole picture");
+        await run(`document.querySelector('[data-zoom="out"]').click()`);
+        assert((await view()).level === "80%", "the zoom out button did not work");
+        await run(`document.querySelector('[data-zoom="in"]').click()`);
+        assert((await view()).level === "100%", "the zoom in button did not work");
+        click({ x: 12, y: 12 });
+        await waitFor("an outside click to close the preview", async () => !(await isOpen()));
+
+        await wait(700);
+        click(point);
+        await wait(60);
+        click(point, 2);
+        await waitFor("a double click to open the file", () => opened.length === 1);
+        await wait(400);
+        assert(!(await isOpen()), "a double click also opened the preview");
+
+        await wait(300);
+        click(point);
+        await waitFor("the preview before a slow second click", isOpen);
+        click(point, 2);
+        await waitFor("a slow double click to open the file", () => opened.length === 2);
+        await wait(400);
+        assert(opened.length === 2 && opened.every((file) => file === expected), `opened the wrong files: ${opened}`);
+        assert(!(await isOpen()), "a slow double click left the preview open");
+        opened.length = 0;
+      }
+    } finally {
+      shell.openPath = openPath;
+      await run("document.getElementById('infoDialog').close(); document.querySelector('[data-layout=\"grid\"]')?.click();");
+    }
+    return "grid and list: preview, zoom, drag, outside click, fast and slow double click worked";
   });
 
   for (const theme of ["light", "dark"]) {
