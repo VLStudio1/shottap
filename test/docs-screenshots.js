@@ -335,7 +335,7 @@ async function seedLibrary({ capture, library }) {
   const fixtures = [
     ["demo-dashboard.png", "Dashboard", "Capture the exact metric you need", "#2f7bf6", "A neutral dashboard-style fixture with charts, cards, and safe synthetic content.", "fullscreen"],
     ["demo-editor.png", "Editor", "Save the code review note", "#12a071", "A generic development workspace fixture with no private repository names or real files.", "area"],
-    ["demo-report.png", "Report", "Keep a visual record", "#7255e0", "A simple report-style fixture for capture library thumbnails and inspector examples.", "fullscreen"],
+    ["demo-report.png", "Report", "Keep a visual record", "#7255e0", "A simple report-style fixture for capture library thumbnails and Get Info examples.", "fullscreen"],
     ["demo-planning.png", "Planning", "Grab the next step", "#e0a12c", "A clean planning-board style sample used only for public documentation screenshots.", "area"],
     ["demo-light-page.png", "Web page", "Share a page state quickly", "#e0484d", "A synthetic web page fixture that makes the README screenshots feel realistic.", "fullscreen"],
     ["demo-desktop.png", "Desktop", "Capture without the clutter", "#0ea5e9", "A dedicated safe desktop-style image used to avoid exposing personal content.", "area"]
@@ -623,11 +623,17 @@ async function run(deps) {
   await captureMain(mainWindow, "capture-library.png");
 
   await mainWindow.webContents.executeJavaScript(`(() => {
-    window.__shottapTest.navigate("captures");
-    window.__shottapTest.selectItem(${JSON.stringify(seeded[0].id)});
+    const test = window.__shottapTest;
+    test.navigate("captures");
+    const originalDirectory = test.state.settings.saveDirectory;
+    test.state.settings.saveDirectory = ${JSON.stringify(process.platform === "win32" ? "C:\\Pictures\\ShotTap" : "/Pictures/ShotTap")};
+    document.querySelector('[data-menu="${seeded[0].id}"]').click();
+    document.querySelector('.context-menu [data-item-command="info"]').click();
+    test.state.settings.saveDirectory = originalDirectory;
   })()`);
   await wait(450);
   await captureMain(mainWindow, "inspector.png");
+  await mainWindow.webContents.executeJavaScript("document.getElementById('infoDialog').close()");
 
   await navigate(mainWindow, "editor");
   await drawEditorMarkup(mainWindow, seeded[1].id);
@@ -637,7 +643,6 @@ async function run(deps) {
   await captureRecordingState({ recording, settings, windows }, mainWindow);
   await wait(4300);
   await mainWindow.webContents.executeJavaScript(`(() => {
-    window.__shottapTest.state.selectedId = null;
     document.getElementById("toastHost").innerHTML = "";
   })()`);
 
@@ -647,7 +652,6 @@ async function run(deps) {
 
   await setTheme(mainWindow, settings, windows, "light");
   await navigate(mainWindow, "captures");
-  await mainWindow.webContents.executeJavaScript(`window.__shottapTest.state.selectedId = null`);
   await mainWindow.webContents.executeJavaScript("document.querySelector('[data-layout=\"grid\"]').click()");
   await wait(250);
   await captureMain(mainWindow, "light-mode.png");

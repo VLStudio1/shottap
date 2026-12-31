@@ -32,6 +32,7 @@ ShotTap is built for people who capture often and want the app to stay out of th
 - Full-screen recording
 - Global keyboard shortcuts
 - Instant clipboard copy
+- Customizable shortcut to copy the newest saved screenshot
 - Multi-capture clipboard workflows with Copy All and image fallback paste support
 - Shortcut-driven queue clearing and trash cleanup
 
@@ -50,8 +51,10 @@ ShotTap is built for people who capture often and want the app to stay out of th
 - Search, sorting, and filtering
 - Favorites
 - Trash, restore, and empty-trash flows
+- Bulk selection with checkboxes or click-and-drag in Captures and Recordings
+- Clear Recordings moves all saved recordings to Trash, including items hidden by filters
 - Grid and list layouts
-- Inspector/details panel
+- Get Info overlay with a preview and file details
 
 ### Reverse Search
 
@@ -90,6 +93,8 @@ Most users should download ShotTap from [GitHub Releases](https://github.com/VLS
 
 The installer adds normal Windows shortcuts. The portable EXE runs without installation.
 
+Use **About ShotTap → Check for updates** to compare your build with the latest published GitHub release.
+
 The `dist/` folder is generated during release builds and is intentionally not stored in the source repository. Published EXEs live on the release page so the code stays lightweight.
 
 ## Screenshots
@@ -98,9 +103,9 @@ The `dist/` folder is generated during release builds and is intentionally not s
 | --- | --- |
 | ![ShotTap capture library](docs/images/capture-library.png) | ![ShotTap area selection overlay](docs/images/area-selection.png) |
 
-| Inspector | Editor |
+| Get Info | Editor |
 | --- | --- |
-| ![ShotTap inspector panel](docs/images/inspector.png) | ![ShotTap screenshot editor](docs/images/editor.png) |
+| ![ShotTap Get Info overlay](docs/images/inspector.png) | ![ShotTap screenshot editor](docs/images/editor.png) |
 
 | Recording | Hotkeys |
 | --- | --- |
@@ -121,6 +126,7 @@ Default shortcuts are chosen to avoid common Windows capture shortcut conflicts.
 | Record Area | `Ctrl+Alt+6` |
 | Record Full Screen | `Ctrl+Alt+7` |
 | Copy All | `Ctrl+Alt+3` |
+| Copy Latest Capture | `Ctrl+Alt+2` |
 | Clear All | `Ctrl+Alt+8` |
 | Empty Trash | `Ctrl+Alt+9` |
 
@@ -177,7 +183,7 @@ For UI changes, include screenshots or short recordings when possible, and avoid
 - ShotTap is currently focused on Windows.
 - Recordings are written as WebM.
 - Windows binaries are not code-signed yet, so SmartScreen may warn on downloaded builds.
-- There is no automatic updater yet.
+- Updates are not installed automatically; download new versions from GitHub Releases.
 - Area selections are constrained to one display when a selection crosses monitor boundaries.
 
 ## Security

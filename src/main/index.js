@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, protocol, session, shell } = require("electron");
+const { app, dialog, ipcMain, nativeImage, nativeTheme, net, powerMonitor, protocol, session, shell, systemPreferences } = require("electron");
 const fs = require("fs");
 const fsp = require("fs/promises");
 const path = require("path");
@@ -14,6 +14,7 @@ const { UNSATISFIABLE, parseRange } = require("./range");
 const recording = require("./recording");
 const settings = require("./settings");
 const shortcuts = require("./shortcuts");
+const updates = require("./updates");
 const windows = require("./windows");
 
 // Intentional backward compatibility from the pre-ShotTap names. ScreenCap was
@@ -38,6 +39,7 @@ if (!gotSingleInstanceLock) {
 let sessionItemIds = [];
 let lastCopy = null;
 let captureInFlight = null;
+let canOpenMainWindow = false;
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -60,6 +62,19 @@ function sendLibrary() {
 
 function sendSettings() {
   windows.sendToRenderer("app:settings", settingsPayload());
+}
+
+function endShortcutCapture() {
+  if (!shortcuts.isSuspended()) return;
+
+  shortcuts.resume(settings.get().shortcuts);
+  sendSettings();
+}
+
+function recoverShortcuts() {
+  shortcuts.teardown();
+  shortcuts.resume(settings.get().shortcuts);
+  sendSettings();
 }
 
 function sendRecording() {
@@ -87,6 +102,7 @@ function appInfo() {
     electron: process.versions.electron,
     chrome: process.versions.chrome,
     node: process.versions.node,
+    os: process.platform,
     platform: `${process.platform} ${process.arch}`
   };
 }
@@ -340,15 +356,16 @@ function invalidatePendingCopies() {
 // the helper the reply is real I/O, which wakes the loop on its own.
 function scheduleClipboardCopy(items, kind, options = {}) {
   const generation = ++copyGeneration;
-  const { filePaths, imagePaths } = clipboardPathsFor(items);
-
   const attempt = async () => {
     try {
       if (generation !== copyGeneration) {
         return { ok: false, superseded: true, message: "Superseded by a newer copy." };
       }
 
-      const result = await clipboardService.copyFiles(filePaths, imagePaths, options);
+      const { filePaths, imagePaths } = clipboardPathsFor(items.filter((item) => !item.trashedAt));
+      const result = options.imageOnly
+        ? await clipboardService.copyImageFile(imagePaths[0])
+        : await clipboardService.copyFiles(filePaths, imagePaths, options);
 
       if (generation !== copyGeneration) {
         return { ...result, superseded: true };
@@ -391,20 +408,21 @@ async function runScreenshot(task) {
 
   const preferences = settings.get().preferences;
   const autoCopy = preferences.autoCopyAfterCapture;
-  let copiedInstantly = false;
+  let instantCopy;
 
   captureInFlight = (async () => {
     const result = await task({
       // Runs before the PNG encode, the thumbnail and the index write, so the
       // shot is pasteable roughly as soon as it is taken.
       onImage: (image) => {
-        if (!autoCopy) {
+        if (!autoCopy || copyDepth > 0) {
           return;
         }
 
-        copiedInstantly = clipboardService.copyImage(image);
+        instantCopy = clipboardService.copyImage(image).catch(() => {});
       }
     });
+    await instantCopy;
 
     if (!result.ok) {
       if (!result.cancelled) {
@@ -432,10 +450,8 @@ async function runScreenshot(task) {
             : `Copied ${screenshots.length} screenshots to the clipboard.`);
 
         // Every screenshot of the session goes on, every time — a single one
-        // included, so it can be pasted as a file and not only as a bitmap.
-        // The bitmap is already on the clipboard from `onImage`; this only adds
-        // the flavours Electron cannot write, and costs a few ms off to one
-        // side of the capture.
+        // included, so it can be pasted as a file. The quick copy above makes
+        // the newest bitmap available before this full clipboard write.
         scheduleClipboardCopy(screenshots, "auto").then(
           (copyResult) => {
             if (!copyResult.ok && !copyResult.superseded) {
@@ -444,9 +460,6 @@ async function runScreenshot(task) {
           },
           () => {}
         );
-      } else if (copiedInstantly) {
-        lastCopy = { at: Date.now(), count: 1, kind: "auto" };
-        message = result.message || "Screenshot copied to the clipboard.";
       }
     }
 
@@ -467,13 +480,18 @@ async function toggleRecording(mode) {
     return recording.requestStop();
   }
 
-  const result = await recording.start({ mode, preferences: settings.get().preferences });
+  const result = await runScreenAction(() => recording.start({ mode, preferences: settings.get().preferences }));
 
   if (!result.ok && result.message) {
     toast(result.message, result.cancelled ? "info" : "error");
   }
 
   return result;
+}
+
+async function wholeComputerRoots() {
+  // Search the macOS home folder and allow other folders to be added explicitly.
+  return process.platform === "win32" ? imagesearch.listDriveRoots() : [app.getPath("home")];
 }
 
 async function copyAllCaptures() {
@@ -511,8 +529,21 @@ async function copyItems(items, emptyMessage = "Nothing to copy.") {
 
   const result = await scheduleClipboardCopy(liveItems, "copyAll", { compositeImages: true });
 
-  toast(result.message, result.ok ? "success" : "error");
+  if (!result.superseded) toast(result.message, result.ok ? "success" : "error");
 
+  return result;
+}
+
+async function copyLatestCapture() {
+  const latest = library.list().reduce((newest, item) => {
+    if (item.trashedAt || item.type !== "image") return newest;
+    return !newest || Date.parse(item.createdAt) >= Date.parse(newest.createdAt) ? item : newest;
+  }, null);
+
+  if (!latest) return copyItems([], "No screenshots to copy.");
+
+  const result = await scheduleClipboardCopy([latest], "copyLatest", { imageOnly: true });
+  if (!result.superseded) toast(result.message, result.ok ? "success" : "error");
   return result;
 }
 
@@ -541,7 +572,8 @@ async function trashItems(ids, emptyMessage, movedMessage) {
   const requested = Array.isArray(ids) ? ids.map(requireString).filter(Boolean) : [];
   const uniqueIds = [...new Set(requested)];
   const queued = new Set(sessionItemIds);
-  let count = 0;
+  const moved = new Set();
+  let failed = 0;
 
   for (const id of uniqueIds) {
     const item = library.find(id);
@@ -550,32 +582,51 @@ async function trashItems(ids, emptyMessage, movedMessage) {
       continue;
     }
 
-    await library.moveToTrash(item.id);
-    count += 1;
-  }
-
-  if (count > 0) {
-    sessionItemIds = sessionItemIds.filter((id) => !uniqueIds.includes(id));
-
-    if (uniqueIds.some((id) => queued.has(id))) {
-      lastCopy = null;
-      // A queued copy would be pointing at files that have just moved to Trash.
-      invalidatePendingCopies();
+    try {
+      if (await library.moveToTrash(item.id)) moved.add(id);
+    } catch (_error) {
+      failed += 1;
     }
   }
 
-  sendLibrary();
-  toast(count > 0 ? movedMessage(count) : emptyMessage, "info");
+  const count = moved.size;
+  if (count > 0) {
+    sessionItemIds = sessionItemIds.filter((id) => !moved.has(id));
 
-  return { ok: true, count };
+    if ([...moved].some((id) => queued.has(id))) {
+      lastCopy = null;
+    }
+    invalidatePendingCopies();
+  }
+
+  sendLibrary();
+  if (count || !failed) toast(count > 0 ? movedMessage(count) : emptyMessage, "info");
+  if (failed) toast(`Could not move ${failed} item${failed === 1 ? "" : "s"} to Trash.`, "error");
+
+  return { ok: failed === 0, count };
+}
+
+function runScreenAction(action) {
+  const status = process.platform === "darwin" && systemPreferences.getMediaAccessStatus("screen");
+  if (status !== "denied" && status !== "restricted") return action();
+
+  const message = "Allow ShotTap under System Settings → Privacy & Security → Screen & System Audio Recording, then reopen ShotTap.";
+  return { ok: false, message, permissionDenied: true };
+}
+
+async function takeScreenshot(task) {
+  const result = await runScreenAction(() => runScreenshot(task));
+  if (result.permissionDenied) toast(result.message, "error");
+  return result;
 }
 
 const actions = {
-  screenshotArea: () => runScreenshot((hooks) => capture.captureArea(hooks)),
-  screenshotFullScreen: () => runScreenshot((hooks) => capture.captureFullScreen(hooks)),
+  screenshotArea: () => takeScreenshot(capture.captureArea),
+  screenshotFullScreen: () => takeScreenshot(capture.captureFullScreen),
   recordArea: () => toggleRecording("area"),
   recordFullScreen: () => toggleRecording("fullscreen"),
   copyAll: () => copyAllCaptures(),
+  copyLatest: () => copyLatestCapture(),
   clearAll: () => clearCaptureQueue(),
   emptyTrash: async () => {
     const count = await library.emptyTrash();
@@ -659,6 +710,8 @@ function registerIpc() {
   ipcMain.handle("session:clear-capture-queue", () => clearCaptureQueue());
 
   ipcMain.handle("clipboard:clear", () => clearClipboard());
+  ipcMain.handle("app:check-for-updates", () => updates.checkForUpdates(app.getVersion(), (url, options) => net.fetch(url, options)));
+  ipcMain.handle("app:open-releases", () => shell.openExternal(updates.RELEASES_URL));
 
   ipcMain.handle("library:trash-many", (_event, ids) =>
     trashItems(
@@ -688,11 +741,7 @@ function registerIpc() {
       return { ok: false };
     }
 
-    await library.moveToTrash(item.id);
-    sendLibrary();
-    toast(`${item.type === "video" ? "Recording" : "Screenshot"} moved to Trash.`, "info");
-
-    return { ok: true };
+    return trashItems([id], "Item is already in Trash.", () => `${item.type === "video" ? "Recording" : "Screenshot"} moved to Trash.`);
   });
 
   ipcMain.handle("library:restore", async (_event, id) => {
@@ -735,24 +784,8 @@ function registerIpc() {
       return { ok: false };
     }
 
-    const filePath = library.pathFor(item.id);
-
-    if (item.type === "image" && clipboardService.copyImageFile(filePath)) {
-      lastCopy = { at: Date.now(), count: 1, kind: "manual" };
-      sendLibrary();
-      toast("Screenshot copied to the clipboard.", "success");
-
-      return { ok: true };
-    }
-
-    const result = await clipboardService.copyFiles([filePath], item.type === "image" ? [filePath] : []);
-
-    if (result.ok) {
-      lastCopy = { at: Date.now(), count: 1, kind: "manual" };
-      sendLibrary();
-    }
-
-    toast(result.message, result.ok ? "success" : "error");
+    const result = await scheduleClipboardCopy([item], "manual", { imageOnly: item.type === "image" });
+    if (!result.superseded) toast(result.message, result.ok ? "success" : "error");
 
     return result;
   });
@@ -869,7 +902,7 @@ function registerIpc() {
 
     const previous = settings.get().shortcuts[action];
     await settings.update({ shortcuts: { [action]: accelerator } });
-    shortcuts.resume();
+    shortcuts.resume(settings.get().shortcuts);
     const status = shortcuts.getStatuses()[action];
 
     if (status?.status !== shortcuts.STATUS.ACTIVE) {
@@ -881,7 +914,7 @@ function registerIpc() {
 
       return {
         ok: false,
-        message: `${accelerator} could not be registered — Windows or another app owns it.`,
+        message: `${accelerator} could not be registered. The operating system or another app may already use it.`,
         settings: settingsPayload()
       };
     }
@@ -894,7 +927,10 @@ function registerIpc() {
 
   // While the user is pressing keys for a new binding, every global shortcut is
   // unregistered so the old combination cannot fire a capture.
-  ipcMain.handle("settings:begin-shortcut-capture", () => {
+  ipcMain.handle("settings:begin-shortcut-capture", (event) => {
+    const window = windows.getMainWindow();
+    if (!window || event.sender !== window.webContents || !window.isFocused()) return { ok: false };
+
     shortcuts.suspend();
     sendSettings();
 
@@ -902,9 +938,7 @@ function registerIpc() {
   });
 
   ipcMain.handle("settings:end-shortcut-capture", () => {
-    shortcuts.resume();
-    sendSettings();
-
+    endShortcutCapture();
     return { ok: true };
   });
 
@@ -969,7 +1003,7 @@ function registerIpc() {
     const search = settings.get().search || {};
     const wholeComputer = search.wholeComputer === true;
     const roots = wholeComputer
-      ? [...new Set([...(await imagesearch.listDriveRoots()), ...(search.folders || [])])]
+      ? [...new Set([...(await wholeComputerRoots()), ...(search.folders || [])])]
       : [...(search.folders || [])];
 
     return {
@@ -1153,7 +1187,7 @@ function registerIpc() {
     const allowed = [library.getRoot(), ...(search.folders || [])];
 
     if (search.wholeComputer) {
-      allowed.push(...(await imagesearch.listDriveRoots()));
+      allowed.push(...(await wholeComputerRoots()));
     }
 
     return allowed.some((root) => imagesearch.isInside(filePath, root));
@@ -1279,13 +1313,13 @@ function registerIpc() {
 // Security hardening
 // ---------------------------------------------------------------------------
 function hardenSession(targetSession) {
+  const canRecord = (webContents, permission) =>
+    (permission === "media" || permission === "display-capture") && windows.isRecorderWindow(webContents);
   targetSession.setPermissionRequestHandler((webContents, permission, callback) => {
-    callback(permission === "media" && windows.isRecorderWindow(webContents));
+    callback(canRecord(webContents, permission));
   });
 
-  targetSession.setPermissionCheckHandler((webContents, permission) =>
-    permission === "media" && windows.isRecorderWindow(webContents)
-  );
+  targetSession.setPermissionCheckHandler(canRecord);
 }
 
 // The renderer lives at shottap://app and the overlay/recorder pages are
@@ -1369,21 +1403,16 @@ async function boot() {
     toast(`${action} failed: ${error?.message || error}`, "error");
   });
   shortcuts.apply(state.shortcuts);
+  powerMonitor.on("suspend", () => windows.finishSelection(null));
+  powerMonitor.on("lock-screen", () => windows.finishSelection(null));
+  powerMonitor.on("resume", recoverShortcuts);
+  powerMonitor.on("unlock-screen", recoverShortcuts);
 
   recording.onChange(() => sendRecording());
 
-  const mainWindow = windows.createMainWindow({ theme: state.appearance.theme });
   registerIpc();
-
-  // The hidden recorder window would otherwise keep the process alive after the
-  // user closes ShotTap. It is kept only while a recording is running.
-  mainWindow.on("closed", () => {
-    require("./decodepool").dispose();
-
-    if (!recording.isRecording()) {
-      windows.closeRecorderWindow();
-    }
-  });
+  canOpenMainWindow = true;
+  openMainWindow();
 
   nativeTheme.on("updated", () => {
     windows.setMainBackground(settings.get().appearance.theme);
@@ -1419,6 +1448,21 @@ async function boot() {
   }
 }
 
+function openMainWindow() {
+  const mainWindow = windows.createMainWindow({ theme: settings.get().appearance.theme });
+  mainWindow.on("blur", endShortcutCapture);
+  mainWindow.on("minimize", endShortcutCapture);
+  mainWindow.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+    if (isMainFrame && !isSameDocument) endShortcutCapture();
+  });
+  mainWindow.webContents.on("render-process-gone", endShortcutCapture);
+  mainWindow.on("closed", () => {
+    endShortcutCapture();
+    require("./decodepool").dispose();
+    if (!recording.isRecording()) windows.closeRecorderWindow();
+  });
+}
+
 if (gotSingleInstanceLock) {
   app.on("second-instance", () => {
     windows.revealMain({ focus: true });
@@ -1436,9 +1480,7 @@ if (gotSingleInstanceLock) {
     });
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      windows.createMainWindow({ theme: settings.get().appearance.theme });
-    }
+    if (canOpenMainWindow && !windows.getMainWindow()) openMainWindow();
   });
 
   // Electron does not await async `will-quit` listeners, so the debounced

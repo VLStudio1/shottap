@@ -5,10 +5,21 @@
 // mouse input), the real recorder and the real renderer, then writes a JSON
 // report and window screenshots for both themes.
 
-const { BrowserWindow, app, clipboard, nativeImage, nativeTheme, screen } = require("electron");
+const { BrowserWindow, app, clipboard, nativeImage, nativeTheme, powerMonitor, screen } = require("electron");
 const { execFile } = require("child_process");
 const fs = require("fs/promises");
 const path = require("path");
+const { CAPTURE_ACTIONS, DEFAULT_SHORTCUTS } = require("../src/shared/constants");
+
+async function readClipboardImage() {
+  for (const item of await clipboard.read()) {
+    if (item.types.includes("image/png")) {
+      const png = await item.getType("image/png");
+      return nativeImage.createFromBuffer(Buffer.from(await png.arrayBuffer()));
+    }
+  }
+  return nativeImage.createEmpty();
+}
 
 const results = [];
 const consoleErrors = [];
@@ -211,7 +222,7 @@ async function run(deps) {
     const statuses = shortcuts.getStatuses();
     const failed = Object.entries(statuses).filter(([, value]) => value.status !== "active");
 
-    assert(Object.keys(statuses).length === 7, "expected seven registered actions");
+    assert(Object.keys(statuses).length === CAPTURE_ACTIONS.length, "expected every action to register");
     assert(failed.length === 0, `not active: ${failed.map(([key, value]) => `${key} (${value.status})`).join(", ")}`);
 
     return Object.entries(statuses)
@@ -239,7 +250,8 @@ async function run(deps) {
       recordFullScreen: "Ctrl+Alt+7",
       copyAll: "Ctrl+Alt+3",
       clearAll: "Ctrl+Alt+8",
-      emptyTrash: "Ctrl+Alt+9"
+      emptyTrash: "Ctrl+Alt+9",
+      copyLatest: DEFAULT_SHORTCUTS.copyLatest
     });
 
     assert(duplicates.has("screenshotArea") && duplicates.has("screenshotFullScreen"), "conflict not detected");
@@ -270,7 +282,7 @@ async function run(deps) {
   await step("Auto copy places the screenshot on the clipboard", async () => {
     assert(settings.get().preferences.autoCopyAfterCapture, "auto copy default is off");
 
-    const image = clipboard.readImage();
+    const image = await readClipboardImage();
 
     assert(!image.isEmpty(), "clipboard has no image after an auto-copied capture");
 
@@ -293,7 +305,7 @@ async function run(deps) {
     );
 
     assert(files.length === 1, `expected 1 file on the clipboard, got ${files.length}`);
-    assert(!clipboard.readImage().isEmpty(), "the bitmap was lost when the file went on");
+    assert(!(await readClipboardImage()).isEmpty(), "the bitmap was lost when the file went on");
 
     return `${size.width}x${size.height} plus the file itself on the clipboard`;
   });
@@ -351,7 +363,7 @@ async function run(deps) {
     }
 
     // The multi-file drop must not cost apps that can only take a bitmap.
-    const image = clipboard.readImage();
+    const image = await readClipboardImage();
     const newest = images[images.length - 1];
 
     assert(!image.isEmpty(), "the bitmap flavour was lost when the file list went on");
@@ -397,6 +409,52 @@ async function run(deps) {
     assert(added === 1, `one keypress produced ${added} captures`);
 
     return "Ctrl+Alt+5 fired once and captured once";
+  });
+
+  await step("The default Copy Latest hotkey writes one screenshot bitmap", async () => {
+    const run = (script) => mainWindow.webContents.executeJavaScript(script);
+    await run("window.shottap.clearClipboard()");
+    await pressKeys("^%2");
+    const copied = await waitFor("a Copy Latest clipboard update", async () => {
+      const state = await run("window.shottap.getState()");
+      const recentToast = await run("document.querySelector('.toast-host .toast:last-child')?.textContent");
+      if (recentToast?.includes("Could not copy")) throw new Error(recentToast);
+      return state.library.lastCopy?.kind === "copyLatest" ? state.library.lastCopy : null;
+    });
+    assert(copied.count === 1 && !(await readClipboardImage()).isEmpty(), "the clipboard does not contain one bitmap");
+    return "Ctrl+Alt+2 produced one screenshot bitmap";
+  });
+
+  await step("Hotkeys saves and registers a custom Copy Latest binding", async () => {
+    const run = (script) => mainWindow.webContents.executeJavaScript(script);
+    try {
+      mainWindow.focus();
+      await waitFor("ShotTap to focus before rebinding", () => mainWindow.isFocused());
+      await run(`(() => {
+        window.__shottapTest.navigate("hotkeys");
+        document.querySelector('[data-shortcut="copyLatest"]').click();
+      })()`);
+      await waitFor("shortcut registration to pause during editing", async () =>
+        (await run("window.shottap.getState()")).settings.shortcutStatus.copyLatest.status === "suspended"
+      );
+      await run(`(() => {
+        const form = document.querySelector("[data-shortcut-entry]");
+        form.querySelector("input").value = "Ctrl+Alt+1";
+        form.requestSubmit();
+      })()`);
+      await waitFor("the newly assigned shortcut to be active", async () =>
+        (await run("window.shottap.getState()")).settings.shortcutStatus.copyLatest.accelerator === "Ctrl+Alt+1"
+      );
+      assert(shortcuts.getStatuses().copyLatest.status === "active", "the operating system rejected the shortcut");
+      await run("window.shottap.clearClipboard()");
+      await pressKeys("^%1");
+      await waitFor("the rebound key to copy a screenshot", async () =>
+        (await run("window.shottap.getState()")).library.lastCopy?.kind === "copyLatest"
+      );
+      return "Ctrl+Alt+1 copied a screenshot after being assigned in Hotkeys";
+    } finally {
+      await run(`window.shottap.settings.setShortcut("copyLatest", ${JSON.stringify(DEFAULT_SHORTCUTS.copyLatest)})`);
+    }
   });
 
   await step("With bring-to-front off a capture does not steal focus", async () => {
@@ -465,8 +523,8 @@ async function run(deps) {
       const newest = images[images.length - 1];
       const size = await waitFor(
         "Copy All to expose a composite bitmap fallback",
-        () => {
-          const image = clipboard.readImage();
+        async () => {
+          const image = await readClipboardImage();
 
           if (image.isEmpty()) {
             return null;
@@ -507,7 +565,7 @@ async function run(deps) {
       { timeout: 10000, interval: 250 }
     );
 
-    const image = clipboard.readImage();
+    const image = await readClipboardImage();
 
     assert(!image.isEmpty(), "Copy All from Captures did not leave an image fallback on the clipboard");
 
@@ -549,7 +607,7 @@ async function run(deps) {
 
     assert(result.ok, result.message);
 
-    const image = clipboard.readImage();
+    const image = await readClipboardImage();
 
     assert(!image.isEmpty(), "large Copy All did not leave an image fallback on the clipboard");
 
@@ -638,25 +696,40 @@ async function run(deps) {
   });
 
   await step("Saved recordings actually decode and play", async () => {
+    mainWindow.focus();
     const video = library.list().filter((item) => item.type === "video").pop();
 
     const playback = await mainWindow.webContents.executeJavaScript(`(async () => {
-      const element = document.createElement("video");
-      element.src = ${JSON.stringify(`shottap://app/media/${library.find(video.id).relPath.split("/").map(encodeURIComponent).join("/")}`)};
+      const test = window.__shottapTest;
+      test.navigate("recordings");
+      document.querySelector('[data-menu="${video.id}"]').click();
+      document.querySelector('.context-menu [data-item-command="info"]').click();
+      const dialog = document.getElementById("infoDialog");
+      const element = dialog.querySelector("video");
+      if (!element) throw new Error("the recording is missing from Get Info");
       element.muted = true;
-      document.body.append(element);
 
-      await new Promise((resolve, reject) => {
-        element.onloadeddata = resolve;
-        element.onerror = () => reject(new Error("the video could not be decoded"));
-        setTimeout(() => reject(new Error("timed out decoding the video")), 12000);
-      });
+      if (element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
+        await new Promise((resolve, reject) => {
+          element.onloadeddata = resolve;
+          element.onerror = () => reject(new Error("the video could not be decoded"));
+          setTimeout(() => reject(new Error("timed out decoding the video")), 12000);
+        });
+      }
 
       await element.play();
-      await new Promise((resolve) => setTimeout(resolve, 900));
+      await new Promise((resolve, reject) => {
+        const deadline = performance.now() + 5000;
+        const timer = setInterval(() => {
+          if (element.currentTime <= 0.2 && performance.now() < deadline) return;
+          clearInterval(timer);
+          if (element.currentTime > 0.2) resolve();
+          else reject(new Error("the saved video loaded but did not advance"));
+        }, 100);
+      });
       const advanced = element.currentTime;
       element.pause();
-      element.remove();
+      dialog.close();
 
       return { width: element.videoWidth, height: element.videoHeight, advanced };
     })()`);
@@ -668,6 +741,130 @@ async function run(deps) {
   });
 
   // ---- library operations ------------------------------------------------
+  for (const { view, layout, type } of [
+    { view: "captures", layout: "grid", type: "image" },
+    { view: "recordings", layout: "list", type: "video" }
+  ]) {
+    await step(`Checkbox and drag selection work in the ${view} ${layout}`, async () => {
+      mainWindow.focus();
+      const run = (script) => mainWindow.webContents.executeJavaScript(script);
+      const selected = () => run("Array.from(window.__shottapTest.state.checkedIds)");
+      await run(`(() => {
+        const test = window.__shottapTest;
+        test.navigate(${JSON.stringify(view)});
+        document.querySelector('[data-layout="${layout}"]').click();
+      })()`);
+
+      const targets = await run(`Array.from(document.querySelectorAll(".media-selection [data-id]")).slice(0, 2).map((node) => {
+        const box = node.getBoundingClientRect();
+        return { id: node.dataset.id, x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      })`);
+      assert(targets.length === 2, "need two test items");
+      const [first, second] = targets;
+
+      await run(`document.querySelectorAll(".media-selection .item-checkbox")[0].click();
+        document.querySelectorAll(".media-selection .item-checkbox")[1].click();`);
+      assert((await selected()).length === 2, "checkboxes did not select both items");
+      await run(`document.querySelector('[data-command="copy-selected"]').click()`);
+      const expected = targets.map(({ id }) => library.pathFor(id));
+      await waitFor("the selected files on the clipboard", async () => {
+        const files = await readClipboardFileList();
+        return files.length === 2 && expected.every((file) => files.includes(file));
+      });
+      await run(`document.querySelector('[data-command="clear-selection"]').click();`);
+      assert((await selected()).length === 0, "clear selection left items checked");
+
+      const send = (kind, x, y) => mainWindow.webContents.sendInputEvent({
+        type: kind, button: "left", clickCount: 1, x: Math.round(x), y: Math.round(y)
+      });
+      send("mouseDown", first.x, first.y);
+      await wait(80);
+      send("mouseMove", second.x, second.y);
+      await waitFor("both items to be highlighted while dragging", async () =>
+        (await selected()).length === 2 && await run("Boolean(document.querySelector('.selection-rectangle'))")
+      );
+      send("mouseUp", second.x, second.y);
+      await waitFor("the drag to finish", () => run("!document.querySelector('.selection-rectangle')"));
+      assert((await selected()).includes(second.id), "releasing the drag lost the selection");
+      assert(await run("!document.getElementById('infoDialog').open"), "dragging opened Get Info");
+
+      await run(`document.querySelector('[data-command="trash-selected"]').click()`);
+      await waitFor("the two selected items to reach Trash", () => targets.every(({ id }) => library.find(id)?.trashedAt));
+      assert(library.list().some((item) => item.type === type && !item.trashedAt), "moving the selection also removed the other items");
+      await waitFor("removed items to leave the selection", async () => (await selected()).length === 0);
+      for (const { id } of targets) {
+        await fs.access(library.pathFor(id));
+        await run(`window.shottap.library.restore(${JSON.stringify(id)})`);
+      }
+      return "both items copied, drag-selected, moved to Trash and restored";
+    });
+  }
+
+  await step("Clear Recordings includes filtered-out videos and keeps screenshots", async () => {
+    const videos = library.list().filter((item) => item.type === "video" && !item.trashedAt);
+    const images = library.list().filter((item) => item.type === "image" && !item.trashedAt);
+    assert(videos.length > 1 && images.length > 0, "need both types of media");
+    const run = (script) => mainWindow.webContents.executeJavaScript(script);
+    await run(`(() => {
+      const test = window.__shottapTest;
+      test.state.search = "no matching video";
+      test.navigate("recordings");
+      document.querySelector('[data-command="trash-recordings"]').click();
+    })()`);
+    await waitFor("all recordings to reach Trash", () => videos.every(({ id }) => library.find(id)?.trashedAt));
+    await waitFor("the clear button to be disabled", () =>
+      run(`document.querySelector('[data-command="trash-recordings"]').disabled`)
+    );
+    assert(images.every(({ id }) => !library.find(id)?.trashedAt), "clearing recordings touched screenshots");
+    for (const { id } of videos) {
+      await fs.access(library.pathFor(id));
+      await run(`window.shottap.library.restore(${JSON.stringify(id)})`);
+    }
+    await run(`window.__shottapTest.state.search = "";
+      document.querySelector('[data-layout="grid"]').click();
+      window.__shottapTest.navigate("captures");`);
+    return `${videos.length} recoverable recordings, ${images.length} screenshots retained`;
+  });
+
+  await step("Copy Latest copies only the newest live screenshot after clearing", async () => {
+    const run = (script) => mainWindow.webContents.executeJavaScript(script);
+    const images = library.list().filter((item) => item.type === "image" && !item.trashedAt);
+    assert(images.length >= 2, "need two screenshots to test newest");
+    const newest = images.at(-1);
+    const previous = images.at(-2);
+    const expectImage = async (item, trigger) => {
+      const expectedImage = nativeImage.createFromPath(library.pathFor(item.id));
+      await waitFor(`Copy Latest to report a copy after ${trigger}`, () =>
+        run("window.__shottapTest.state.lastCopy?.kind === 'copyLatest'")
+      );
+      await waitFor(`the bitmap for ${item.name} on the clipboard`, async () => {
+        const image = await readClipboardImage();
+        return !image.isEmpty() &&
+          image.getSize().width === expectedImage.getSize().width &&
+          image.getSize().height === expectedImage.getSize().height &&
+          image.toBitmap().equals(expectedImage.toBitmap());
+      });
+      assert((await readClipboardFileList()).length === 0, "the screenshot shortcut copied a file selection");
+    };
+    try {
+      actions.clearAll();
+      await run(`window.__shottapTest.navigate("hotkeys")`);
+      assert(await run(`Boolean(document.querySelector('[data-shortcut="copyLatest"]'))`), "missing binding in Hotkeys");
+      await run("window.shottap.clearClipboard()");
+      const direct = await run(`window.shottap.run("copyLatest")`);
+      assert(direct.ok, direct.message);
+      await expectImage(newest, "calling the action");
+      await run(`window.shottap.library.trash(${JSON.stringify(newest.id)})`);
+      await run("window.shottap.clearClipboard()");
+      const next = await run(`window.shottap.run("copyLatest")`);
+      assert(next.ok, next.message);
+      await expectImage(previous, "putting the newest screenshot in Trash");
+    } finally {
+      if (library.find(newest.id)?.trashedAt) await library.restore(newest.id);
+    }
+    return "Copy Latest worked with an empty queue and skipped Trash";
+  });
+
   await step("Favourite, trash, restore and permanent delete all touch real files", async () => {
     const item = library.list().find((entry) => entry.type === "image");
 
@@ -709,15 +906,44 @@ async function run(deps) {
   // ---- renderer ----------------------------------------------------------
   const views = ["captures", "recordings", "clipboard", "favorites", "trash", "similar", "editor", "hotkeys", "general", "appearance", "about"];
 
+  await step("Get Info opens only from the menu and dismisses on the backdrop", async () => {
+    const run = (script) => mainWindow.webContents.executeJavaScript(script);
+    mainWindow.focus();
+    await run(`(() => {
+      window.__shottapTest.navigate("captures");
+      document.querySelector('[data-layout="grid"]').click();
+      document.querySelector(".media-card").click();
+    })()`);
+    assert(await run("!document.getElementById('infoDialog').open"), "a single click opened the overlay");
+    const opened = await run(`(() => {
+      const button = document.querySelector(".media-card [data-menu]");
+      const width = document.getElementById("main").clientWidth;
+      const name = button.closest(".media-card").querySelector(".media-title").textContent;
+      button.click();
+      document.querySelector('.context-menu [data-item-command="info"]').click();
+      const dialog = document.getElementById("infoDialog");
+      dialog.querySelector("img").click();
+      return dialog.open && document.getElementById("infoTitle").textContent === name &&
+        document.getElementById("main").clientWidth === width;
+    })()`);
+    assert(opened, "Get Info closed on an inside click, showed the wrong capture or shifted the grid");
+    mainWindow.webContents.sendInputEvent({ type: "mouseDown", button: "left", x: 12, y: 12, clickCount: 1 });
+    mainWindow.webContents.sendInputEvent({ type: "mouseUp", button: "left", x: 12, y: 12, clickCount: 1 });
+    await waitFor("the backdrop click to close Get Info and restore menu focus", () =>
+      run("!document.getElementById('infoDialog').open && document.activeElement.hasAttribute('data-menu')")
+    );
+    await run(`document.querySelector('.media-card [data-menu]').click();
+      document.querySelector('.context-menu [data-item-command="info"]').click();`);
+    mainWindow.webContents.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
+    mainWindow.webContents.sendInputEvent({ type: "keyUp", keyCode: "Escape" });
+    await waitFor("Escape to close Get Info", () => run("!document.getElementById('infoDialog').open"));
+    return "single click left the grid in place, and menu, backdrop and Escape worked";
+  });
+
   for (const theme of ["light", "dark"]) {
     await step(`Every view renders in ${theme} mode`, async () => {
       nativeTheme.themeSource = theme;
       await settings.update({ appearance: { theme } });
-      // Start each pass with the inspector closed so the view captures show the
-      // full-width layout.
-      await mainWindow.webContents.executeJavaScript(`(() => {
-        window.__shottapTest.state.selectedId = null;
-      })()`);
       await wait(300);
 
       for (const view of views) {
@@ -739,23 +965,20 @@ async function run(deps) {
         await captureWindow(mainWindow, `${theme}-${view}.png`);
       }
 
-      // The inspector, with a selection, in both themes.
       await mainWindow.webContents.executeJavaScript(`(() => {
         window.__shottapTest.navigate("captures");
-        const first = window.__shottapTest.state.items.filter((item) => !item.trashedAt && item.type === "image")[0];
-        window.__shottapTest.state.selectedId = null;
-        window.__shottapTest.selectItem(first.id);
+        document.querySelector("[data-menu]").click();
+        document.querySelector('.context-menu [data-item-command="info"]').click();
       })()`);
       await wait(400);
 
-      const inspectorVisible = await mainWindow.webContents.executeJavaScript(
-        "!document.getElementById('inspector').hidden && document.querySelectorAll('.inspector-action').length"
+      const infoVisible = await mainWindow.webContents.executeJavaScript(
+        "document.getElementById('infoDialog').open && Boolean(document.querySelector('#infoDialog img'))"
       );
-
-      assert(inspectorVisible >= 5, "the inspector did not open with its actions");
-      await captureWindow(mainWindow, `${theme}-inspector.png`);
-
-      return `${views.length} views + inspector captured`;
+      assert(infoVisible, "Get Info did not open with a preview");
+      await captureWindow(mainWindow, `${theme}-get-info.png`);
+      await mainWindow.webContents.executeJavaScript("document.getElementById('infoDialog').close()");
+      return `${views.length} views and Get Info captured`;
     });
   }
 
@@ -1102,13 +1325,6 @@ async function run(deps) {
     const widths = [1400, 1020, 860, 760];
     const notes = [];
 
-    // Keep a capture selected so the inspector is part of every measurement.
-    await mainWindow.webContents.executeJavaScript(`(() => {
-      const first = window.__shottapTest.state.items.find((item) => !item.trashedAt);
-      window.__shottapTest.state.selectedId = null;
-      window.__shottapTest.selectItem(first.id);
-    })()`);
-
     for (const width of widths) {
       mainWindow.setBounds({ ...original, width, height: 760 });
       await wait(500);
@@ -1122,19 +1338,22 @@ async function run(deps) {
         );
         const sidebar = document.getElementById("sidebar").getBoundingClientRect().width;
         const main = document.getElementById("main").getBoundingClientRect();
-        const inspector = document.getElementById("inspector");
-        const panel = inspector.hidden ? null : inspector.getBoundingClientRect();
-        // Either the inspector sits beside the content, or it covers all of it
-        // as a sheet — never half of it.
-        const partiallyCovers = panel ? panel.left > main.left + 1 && panel.left < main.right - 1 : false;
-        return { overflow, collisions, sidebar, mainWidth: Math.round(main.width), partiallyCovers, hasPanel: Boolean(panel) };
+        document.querySelector("[data-menu]").click();
+        document.querySelector('.context-menu [data-item-command="info"]').click();
+        const dialog = document.getElementById("infoDialog");
+        const panel = dialog.getBoundingClientRect();
+        const fits = dialog.open && panel.left >= 12 && panel.right <= innerWidth - 12 &&
+          panel.top >= 12 && panel.bottom <= innerHeight - 12;
+        const mainUnchanged = document.getElementById("main").getBoundingClientRect().width === main.width;
+        dialog.close();
+        return { overflow, collisions, sidebar, mainWidth: Math.round(main.width), fits, mainUnchanged };
       })()`);
 
       assert(!layout.overflow, `the page scrolled sideways at ${width}px`);
       assert(!layout.collisions, `action cards overlapped at ${width}px`);
       assert(layout.mainWidth > 300, `the content area collapsed to ${layout.mainWidth}px at ${width}px`);
-      assert(layout.hasPanel, `the inspector closed itself at ${width}px`);
-      assert(!layout.partiallyCovers, `the inspector covered part of the content at ${width}px`);
+      assert(layout.fits, `Get Info did not fit at ${width}px`);
+      assert(layout.mainUnchanged, `Get Info changed the library width at ${width}px`);
 
       notes.push(`${width}px → rail ${Math.round(layout.sidebar)}px`);
       await captureWindow(mainWindow, `responsive-${width}.png`);
@@ -1174,6 +1393,70 @@ async function run(deps) {
     assert(problems.length === 0, problems.slice(0, 3).join(" | "));
 
     return "buttons, switches and selects all named";
+  });
+
+  await step("Leaving shortcut editing restores background area capture", async () => {
+    const run = (script) => mainWindow.webContents.executeJavaScript(script);
+    const startEditing = async () => {
+      mainWindow.focus();
+      await waitFor("ShotTap to have keyboard focus", () => mainWindow.isFocused());
+      await run(`(() => {
+        window.__shottapTest.navigate("hotkeys");
+        document.querySelector('[data-shortcut="screenshotArea"]').click();
+      })()`);
+      await waitFor("the editor to pause shortcuts", () => shortcuts.isSuspended());
+    };
+    const decoy = new BrowserWindow({ width: 480, height: 320, show: false });
+    try {
+      await startEditing();
+      await run('window.__shottapTest.navigate("captures")');
+      await waitFor("hotkeys to resume after navigating", () => !shortcuts.isSuspended());
+      await startEditing();
+      await decoy.loadURL("data:text/html,<title>Background shortcut test</title>");
+      mainWindow.minimize();
+      decoy.show();
+      decoy.focus();
+      await waitFor("another window to have focus and hotkeys to resume", () =>
+        decoy.isFocused() && shortcuts.getStatuses().screenshotArea.status === "active"
+      );
+      const before = library.list().length;
+      await pressKeys("^%4");
+      await dragSelection({ x: 70, y: 70 }, { x: 300, y: 210 });
+      await waitFor("the background screenshot to save", () => library.list().length === before + 1);
+      assert(mainWindow.isMinimized(), "the screenshot restored ShotTap");
+      return "Ctrl+Alt+4 saved a screenshot after leaving the shortcut editor and minimizing ShotTap";
+    } finally {
+      windows.finishSelection(null);
+      decoy.destroy();
+      mainWindow.restore();
+    }
+  });
+
+  await step("Sleep and unlock recover shortcuts and cancel a stale overlay", async () => {
+    const run = (script) => mainWindow.webContents.executeJavaScript(script);
+    let pending;
+    try {
+      pending = actions.screenshotArea();
+      await waitFor("an in-flight overlay to open", () => selectionWindows().length > 0);
+      powerMonitor.emit("lock-screen");
+      assert((await pending).cancelled, "the screenshot did not cancel when Windows locked");
+      assert(selectionWindows().length === 0, "the old overlay remained open");
+      shortcuts.suspend();
+      powerMonitor.emit("unlock-screen");
+      assert(shortcuts.getStatuses().screenshotArea.status === "active", "unlock did not restore the configured shortcut");
+      shortcuts.teardown();
+      powerMonitor.emit("resume");
+      assert(shortcuts.getStatuses().screenshotArea.status === "active", "wake did not register the shortcut again");
+      await run('window.shottap.clearClipboard()');
+      await pressKeys("^%2");
+      await waitFor("a Windows keypress to reach ShotTap again", async () =>
+        (await run("window.shottap.getState()")).library.lastCopy?.kind === "copyLatest"
+      );
+      return "simulated lock, unlock and resume events, then sent an actual Windows hotkey";
+    } finally {
+      windows.finishSelection(null);
+      await pending;
+    }
   });
 
   await step("No renderer console errors during the whole run", async () => {

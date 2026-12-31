@@ -50,7 +50,8 @@ async function grabDisplays(displays) {
   const captures = [];
 
   for (const display of displays) {
-    const source = sources.find((item) => item.display_id === String(display.id));
+    const source = sources.find((item) => item.display_id === String(display.id)) ||
+      (displays.length === 1 && sources.length === 1 ? sources[0] : null);
 
     if (!source || source.thumbnail.isEmpty()) {
       continue;
@@ -68,25 +69,7 @@ async function grabDisplays(displays) {
 
 async function grabDisplay(display) {
   const [capture] = await grabDisplays([display]);
-
-  if (capture) {
-    return capture;
-  }
-
-  // Single-monitor machines occasionally report a display_id that does not
-  // match any source; fall back to the only screen there is rather than
-  // returning nothing.
-  const sources = await desktopCapturer.getSources({
-    types: ["screen"],
-    thumbnailSize: {
-      width: Math.round(display.size.width * (display.scaleFactor || 1)),
-      height: Math.round(display.size.height * (display.scaleFactor || 1))
-    }
-  });
-
-  const source = sources.find((item) => !item.thumbnail.isEmpty());
-
-  return source ? { display, image: source.thumbnail, imageSize: source.thumbnail.getSize() } : null;
+  return capture || null;
 }
 
 function displayUnderCursor() {

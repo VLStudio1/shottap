@@ -49,7 +49,6 @@
   --radius-lg: 16px;
 
   --sidebar-width: 252px;
-  --inspector-width: 340px;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -317,8 +316,7 @@ select.field {
   cursor: pointer;
 }
 
-/* Toggle switch — used in Settings and in the inspector, both bound to the
-   same underlying preference. */
+/* Settings switches */
 .switch {
   position: relative;
   flex: none;
@@ -397,7 +395,7 @@ select.field {
 
 .app {
   display: grid;
-  grid-template-columns: var(--sidebar-width) minmax(0, 1fr) auto;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   height: 100vh;
 }
 
@@ -928,9 +926,59 @@ select.field {
   box-shadow: var(--shadow-md);
 }
 
-.media-card[aria-selected="true"] {
+.media-card[data-checked="true"] {
   border-color: var(--blue);
-  box-shadow: 0 0 0 1px var(--blue), var(--shadow-md);
+  box-shadow: inset 0 0 0 1px var(--blue);
+}
+
+.media-selection {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.media-selection.selecting,
+.media-selection.selecting [data-id] {
+  cursor: crosshair;
+}
+
+.item-checkbox {
+  accent-color: var(--blue);
+  box-sizing: border-box;
+  cursor: pointer;
+  height: 18px;
+  margin: 0;
+  width: 18px;
+}
+
+.media-card .item-checkbox {
+  left: 9px;
+  position: absolute;
+  top: 9px;
+  z-index: 1;
+}
+
+.selection-toolbar {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.selection-toolbar[hidden] {
+  display: none;
+}
+
+.selection-toolbar strong {
+  margin-right: 4px;
+}
+
+.selection-rectangle {
+  background: var(--blue-soft);
+  border: 1px solid var(--blue);
+  pointer-events: none;
+  position: fixed;
+  z-index: 15;
 }
 
 .media-thumb {
@@ -999,20 +1047,6 @@ select.field {
   border-radius: 50%;
   background: rgba(12, 14, 18, 0.55);
   backdrop-filter: blur(4px);
-}
-
-.select-mark {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: var(--blue);
-  color: #ffffff;
-  box-shadow: var(--shadow-sm);
 }
 
 .media-body {
@@ -1088,7 +1122,7 @@ select.field {
 
 .media-row {
   display: grid;
-  grid-template-columns: 64px minmax(0, 2.2fr) 84px 1fr 88px 76px;
+  grid-template-columns: 64px minmax(0, 2.2fr) 84px 1fr 88px auto;
   align-items: center;
   gap: 12px;
   padding: 8px 12px;
@@ -1106,7 +1140,7 @@ select.field {
   background: var(--surface-hover);
 }
 
-.media-row[aria-selected="true"] {
+.media-row[data-checked="true"] {
   background: var(--blue-soft);
 }
 
@@ -1137,8 +1171,20 @@ select.field {
 
 .media-row .row-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 2px;
+}
+
+.row-actions .item-checkbox {
+  margin-right: 5px;
+}
+
+.row-video-placeholder {
+  align-items: center;
+  color: var(--text-3);
+  display: flex;
+  justify-content: center;
 }
 
 /* ==========================================================================
@@ -1186,114 +1232,66 @@ select.field {
 }
 
 /* ==========================================================================
-   Inspector
+   Get Info
    ========================================================================== */
 
-.inspector {
-  width: var(--inspector-width);
-  border-left: 1px solid var(--border);
-  background: var(--surface);
-  overflow-y: auto;
-  padding: 16px 16px 26px;
-}
-
-.inspector[hidden] {
-  display: none;
-}
-
-.inspector-head {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  margin-bottom: 10px;
-}
-
-.inspector-preview {
+.info-dialog {
+  width: min(560px, calc(100% - 48px));
+  max-height: calc(100% - 48px);
+  padding: 20px;
+  overflow: auto;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface-3);
-  overflow: hidden;
-  margin-bottom: 14px;
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
 }
 
-.inspector-preview img,
-.inspector-preview video {
-  display: block;
-  width: 100%;
-  max-height: 260px;
-  object-fit: contain;
-  background: var(--surface-3);
+.info-dialog::backdrop {
+  background: rgba(10, 12, 16, 0.48);
+  backdrop-filter: blur(2px);
 }
 
-.inspector-title {
+.info-head {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  margin-bottom: 2px;
-}
-
-.inspector-title h2 {
-  flex: 1;
-  font-size: 15.5px;
-  font-weight: 680;
-  word-break: break-word;
-}
-
-.inspector-sub {
-  color: var(--text-3);
-  font-size: 12px;
+  justify-content: space-between;
+  gap: 12px;
   margin-bottom: 14px;
 }
 
-.inspector-actions {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(58px, 1fr));
-  gap: 6px;
-  padding: 10px 4px;
+.info-head h2 {
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+
+.info-head p {
+  color: var(--text-3);
+  font-size: 12px;
+  margin-top: 3px;
+}
+
+.info-preview {
+  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  background: var(--surface-2);
-  margin-bottom: 18px;
+  background: var(--surface-3);
+  margin-bottom: 16px;
 }
 
-.inspector-action {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-  padding: 6px 2px;
-  border: none;
-  border-radius: 9px;
-  background: transparent;
-  color: var(--text-2);
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.inspector-action:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-
-.inspector-action.destructive:hover {
-  color: var(--red);
-}
-
-.section-title {
-  margin-bottom: 8px;
-  color: var(--text-3);
-  font-size: 11px;
-  font-weight: 750;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+.info-preview img,
+.info-preview video {
+  display: block;
+  width: 100%;
+  max-height: min(320px, 40vh);
+  object-fit: contain;
 }
 
 .detail-list {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  margin-bottom: 20px;
+  margin: 0;
 }
 
 .detail-row {
@@ -1325,24 +1323,6 @@ select.field {
   white-space: nowrap;
   direction: rtl;
   text-align: left;
-}
-
-.pref-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 9px 0;
-  border-top: 1px solid var(--border);
-  font-size: 13px;
-}
-
-.pref-row:first-of-type {
-  border-top: none;
-}
-
-.pref-row label {
-  flex: 1;
-  cursor: pointer;
 }
 
 /* ==========================================================================
@@ -1388,6 +1368,16 @@ select.field {
   color: var(--text-2);
   font-size: 12.5px;
   margin-top: 2px;
+}
+
+.shortcut-entry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.shortcut-entry input {
+  width: 124px;
 }
 
 .setting-control {
@@ -1993,12 +1983,6 @@ select.field {
    ========================================================================== */
 
 @media (max-width: 1180px) {
-  /* The inspector keeps its own column here — it never covers the grid — and
-     the capture actions reflow into two rows instead. */
-  :root {
-    --inspector-width: 312px;
-  }
-
   .action-groups {
     grid-template-columns: 1fr 1fr;
   }
@@ -2011,21 +1995,6 @@ select.field {
 @media (max-width: 940px) {
   :root {
     --sidebar-width: 68px;
-  }
-
-  /* Below this width there is no room for three columns: the sidebar becomes an
-     icon rail and the inspector becomes a sheet over the whole content area. */
-  .app {
-    grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
-  }
-
-  .inspector {
-    position: fixed;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 40;
-    box-shadow: var(--shadow-lg);
   }
 
   .brand-logo,
@@ -2070,13 +2039,6 @@ select.field {
     padding: 18px 16px 28px;
   }
 
-  /* Too narrow to sit beside the grid: the inspector becomes a full sheet over
-     the content area instead of covering half of it. */
-  .inspector {
-    left: var(--sidebar-width);
-    width: auto;
-    border-left: none;
-  }
 }
 
 @media (max-width: 780px) {
@@ -2102,10 +2064,10 @@ select.field {
   }
 
   .media-row {
-    grid-template-columns: 56px minmax(0, 1fr) 76px;
+    grid-template-columns: 56px minmax(0, 1fr) auto;
   }
 
-  .media-row .row-meta.hide-narrow {
+  .media-row .row-meta {
     display: none;
   }
 

@@ -300,7 +300,7 @@ test("the parallel hashFiles farm feeds results back through the cache", async (
   }
 });
 
-test("isInside tolerates drive roots, trailing separators and case variance", () => {
+test("isInside tolerates drive roots, trailing separators and case variance", { skip: process.platform !== "win32" }, () => {
   assert.equal(imagesearch.isInside("C:\\Users\\tito\\pic.png", "C:\\"), true);
   assert.equal(imagesearch.isInside("c:\\users\\TITO\\pic.png", "C:\\"), true);
   assert.equal(imagesearch.isInside("C:\\pic.png", "C:\\"), true);
@@ -308,6 +308,12 @@ test("isInside tolerates drive roots, trailing separators and case variance", ()
   assert.equal(imagesearch.isInside("D:\\pic.png", "C:\\"), false);
   // A string prefix that is not a path boundary must not pass.
   assert.equal(imagesearch.isInside("C:\\Users2\\pic.png", "C:\\Users"), false);
+});
+
+test("isInside recognizes POSIX roots and directory boundaries", { skip: process.platform === "win32" }, () => {
+  assert.equal(imagesearch.isInside("/Users/tito/pic.png", "/"), true);
+  assert.equal(imagesearch.isInside("/Users/tito/pic.png", "/Users/tito/"), true);
+  assert.equal(imagesearch.isInside("/Users/tito2/pic.png", "/Users/tito"), false);
 });
 
 test("excluded directories and multi-path exclusions keep noise out of results", async () => {
@@ -332,7 +338,7 @@ test("excluded directories and multi-path exclusions keep noise out of results",
   }
 });
 
-test("case-variant roots do not walk the same tree twice", async () => {
+test("case-variant roots do not walk the same tree twice", { skip: process.platform !== "win32" }, async () => {
   const env = await freshSearch();
 
   try {

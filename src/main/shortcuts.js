@@ -22,6 +22,7 @@ let onHandlerError = () => {};
 let current = {};
 let statuses = {};
 let suspended = false;
+const registrations = new Map();
 
 function setHandlers(nextHandlers, errorReporter) {
   handlers = nextHandlers;
@@ -71,10 +72,10 @@ function findDuplicates(shortcuts) {
 
 function apply(shortcuts) {
   current = { ...shortcuts };
-  globalShortcut.unregisterAll();
   statuses = {};
 
   if (suspended) {
+    teardown();
     for (const action of CAPTURE_ACTIONS) {
       statuses[action] = { accelerator: current[action], status: STATUS.SUSPENDED };
     }
@@ -83,6 +84,15 @@ function apply(shortcuts) {
   }
 
   const duplicates = findDuplicates(current);
+  const next = new Map(CAPTURE_ACTIONS.filter((action) => !duplicates.has(action))
+    .map((action) => [current[action], action]));
+
+  for (const accelerator of registrations.keys()) {
+    if (!next.has(accelerator)) {
+      globalShortcut.unregister(accelerator);
+      registrations.delete(accelerator);
+    }
+  }
 
   for (const action of CAPTURE_ACTIONS) {
     const accelerator = current[action];
@@ -96,13 +106,15 @@ function apply(shortcuts) {
       continue;
     }
 
-    let registered = false;
-
-    try {
-      registered = globalShortcut.register(accelerator, () => runHandler(action));
-    } catch (_error) {
-      registered = false;
+    let registered = registrations.has(accelerator);
+    if (!registered) {
+      try {
+        registered = globalShortcut.register(accelerator, () => runHandler(registrations.get(accelerator)));
+      } catch (_error) {
+        registered = false;
+      }
     }
+    if (registered) registrations.set(accelerator, action);
 
     // `register()` returning true is the only evidence that the accelerator is
     // really ours; anything else is reported as failed rather than assumed.
@@ -111,7 +123,7 @@ function apply(shortcuts) {
       : {
           accelerator,
           status: STATUS.FAILED,
-          message: "Claimed by Windows or another app"
+          message: "Claimed by the operating system or another app"
         };
   }
 
@@ -124,10 +136,10 @@ function suspend() {
   apply(current);
 }
 
-function resume() {
+function resume(shortcuts = current) {
   suspended = false;
 
-  return apply(current);
+  return apply(shortcuts);
 }
 
 function getStatuses() {
@@ -140,6 +152,7 @@ function isSuspended() {
 
 function teardown() {
   globalShortcut.unregisterAll();
+  registrations.clear();
 }
 
 module.exports = {

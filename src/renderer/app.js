@@ -65,6 +65,13 @@
       description: "Put every capture from this session on the clipboard"
     },
     {
+      id: "copyLatest",
+      label: "Copy Latest Capture",
+      kind: "utility",
+      icon: "copy",
+      description: "Copy the most recent saved screenshot to the clipboard"
+    },
+    {
       id: "clearAll",
       label: "Clear All",
       kind: "utility",
@@ -94,7 +101,8 @@
     sessionItemIds: [],
     lastCopy: null,
     recording: { state: "idle" },
-    selectedId: null,
+    checkedIds: new Set(),
+    updateCheck: null,
     layout: "grid",
     sort: "newest",
     filter: "all",
@@ -123,7 +131,7 @@
   const elements = {
     nav: document.getElementById("nav"),
     main: document.getElementById("main"),
-    inspector: document.getElementById("inspector"),
+    infoDialog: document.getElementById("infoDialog"),
     toastHost: document.getElementById("toastHost"),
     recordingBar: document.getElementById("recordingBar"),
     recordingTime: document.getElementById("recordingTime"),
@@ -140,6 +148,10 @@
 
   let recordingTimer = null;
   let openMenu = null;
+  let infoItemId = null;
+  let infoTrigger = null;
+  let selectionDrag = null;
+  let suppressDragClick = false;
 
   // -------------------------------------------------------------------------
   // Derived data
@@ -215,8 +227,12 @@
     return result.sort(sorters[state.sort] || sorters.newest);
   }
 
-  function selectedItem() {
-    return state.items.find((item) => item.id === state.selectedId) || null;
+  const supportsMultiSelect = (view) => view === "captures" || view === "recordings";
+
+  function selectionCheckbox(item) {
+    if (!supportsMultiSelect(state.view)) return "";
+
+    return `<input class="item-checkbox" type="checkbox" data-check-item="${item.id}" ${state.checkedIds.has(item.id) ? "checked" : ""} aria-label="Select ${format.escapeHtml(item.name)}" />`;
   }
 
   function shortcutFor(action) {
@@ -363,16 +379,14 @@
   }
 
   function mediaCard(item) {
-    const selected = item.id === state.selectedId;
-
     return `
-      <article class="media-card" data-id="${item.id}" aria-selected="${selected}" tabindex="0" role="button">
+      <article class="media-card" data-id="${item.id}" data-checked="${state.checkedIds.has(item.id)}" tabindex="0">
         <div class="media-thumb">
           ${thumbFor(item)}
           <span class="thumb-badge">${format.escapeHtml(item.format || (item.type === "video" ? "WEBM" : "PNG"))}</span>
           ${item.type === "video" ? `<span class="thumb-duration">${format.duration(item.durationMs)}</span><span class="thumb-play"><span>${icons.icon("play", { size: 16 })}</span></span>` : ""}
-          ${selected ? `<span class="select-mark">${icons.icon("check", { size: 13 })}</span>` : ""}
         </div>
+        ${selectionCheckbox(item)}
         <div class="media-body">
           <div class="media-title-row">
             <span class="media-title" title="${format.escapeHtml(item.name)}">${format.escapeHtml(item.name)}</span>
@@ -388,18 +402,21 @@
   }
 
   function mediaRow(item) {
+    const thumbnail = item.thumb || (item.type === "image" ? item.relPath : null);
+
     return `
-      <button class="media-row" type="button" data-id="${item.id}" aria-selected="${item.id === state.selectedId}">
-        <img class="row-thumb" src="${format.mediaUrl(item.thumb || item.relPath, item.editedAt || item.createdAt)}" alt="" loading="lazy" />
+      <article class="media-row" tabindex="0" data-id="${item.id}" data-checked="${state.checkedIds.has(item.id)}">
+        ${thumbnail ? `<img class="row-thumb" src="${format.mediaUrl(thumbnail, item.editedAt || item.createdAt)}" alt="" loading="lazy" />` : `<span class="row-thumb row-video-placeholder">${icons.icon("video", { size: 18 })}</span>`}
         <span class="row-name">${format.escapeHtml(item.name)}</span>
         <span class="row-meta">${format.escapeHtml(item.format)}${item.type === "video" ? ` · ${format.duration(item.durationMs)}` : ""}</span>
         <span class="row-meta hide-narrow">${item.width} × ${item.height} · ${format.sourceLabel(item.source)}</span>
         <span class="row-meta">${format.fileSize(item.size)}</span>
         <span class="row-actions">
-          <span class="star-button" data-star="${item.id}" role="button" aria-pressed="${item.favorite}" aria-label="Toggle favorite" title="Toggle favorite">${icons.icon("star", { size: 15 })}</span>
-          <span class="star-button" data-menu="${item.id}" role="button" aria-label="More actions" title="More actions">${icons.icon("more", { size: 15 })}</span>
+          ${selectionCheckbox(item)}
+          <button class="star-button" type="button" data-star="${item.id}" aria-pressed="${item.favorite}" aria-label="Toggle favorite" title="Toggle favorite">${icons.icon("star", { size: 15 })}</button>
+          <button class="star-button" type="button" data-menu="${item.id}" aria-label="More actions" title="More actions">${icons.icon("more", { size: 15 })}</button>
         </span>
-      </button>`;
+      </article>`;
   }
 
   const EMPTY_STATES = {
@@ -471,6 +488,7 @@
   function libraryToolbar(view, total, shown) {
     const showTrashTools = view === "trash";
     const showCaptureTools = view === "captures";
+    const showRecordingTools = view === "recordings";
     const showClipboardTools = view === "clipboard";
     const trashCount = counts().trash;
 
@@ -490,6 +508,11 @@
             showCaptureTools
               ? `<button class="button danger" type="button" data-command="trash-captures" ${total === 0 ? "disabled" : ""}>${icons.icon("trash", { size: 15 })} Clear Captures</button>
                  <button class="button" type="button" data-command="empty-trash" ${trashCount === 0 ? "disabled" : ""}>${icons.icon("trash", { size: 15 })} Empty Trash</button>`
+              : ""
+          }
+          ${
+            showRecordingTools
+              ? `<button class="button danger" type="button" data-command="trash-recordings" ${total === 0 ? "disabled" : ""}>${icons.icon("trash", { size: 15 })} Clear Recordings</button>`
               : ""
           }
           ${
@@ -523,16 +546,32 @@
       </div>`;
   }
 
+  function renderSelectionToolbar() {
+    const count = state.checkedIds.size;
+    return `<div class="selection-toolbar" ${count ? "" : "hidden"} data-selection-toolbar>
+      <strong data-selection-count role="status">${count} selected</strong>
+      <button class="button small" type="button" data-command="copy-selected">${icons.icon("copy", { size: 15 })} Copy selected</button>
+      <button class="button small" type="button" data-command="trash-selected">${icons.icon("trash", { size: 15 })} Move selected to Trash</button>
+      <button class="button small" type="button" data-command="clear-selection">Clear selection</button>
+    </div>`;
+  }
+
   function renderLibraryView(view) {
     const all = itemsForView(view);
     const visible = applyFilters(all);
     const showQuickPanel = view === "captures" || view === "recordings";
+    const multiSelect = supportsMultiSelect(view);
+    if (multiSelect && state.checkedIds.size) {
+      const visibleIds = new Set(visible.map((item) => item.id));
+      state.checkedIds = new Set([...state.checkedIds].filter((id) => visibleIds.has(id)));
+    }
+    const selectionClass = multiSelect ? " media-selection" : "";
     const body =
       visible.length === 0
         ? emptyState(all.length === 0 ? view : "filtered")
         : state.layout === "grid"
-          ? `<div class="media-grid">${visible.map(mediaCard).join("")}</div>`
-          : `<div class="media-list">${visible.map(mediaRow).join("")}</div>`;
+          ? `<div class="media-grid${selectionClass}">${visible.map(mediaCard).join("")}</div>`
+          : `<div class="media-list${selectionClass}">${visible.map(mediaRow).join("")}</div>`;
 
     const clipboardNote =
       view === "clipboard"
@@ -550,7 +589,7 @@
             </div>`
         : "";
 
-    return `${showQuickPanel ? renderQuickPanel() : ""}${libraryToolbar(view, all.length, visible.length)}${clipboardNote}${body}`;
+    return `${showQuickPanel ? renderQuickPanel() : ""}${libraryToolbar(view, all.length, visible.length)}${clipboardNote}${multiSelect ? renderSelectionToolbar() : ""}${body}`;
   }
 
   function renderEditorView() {
@@ -658,7 +697,7 @@
     const chips = `
       <div class="scope-chips">
         <span class="scope-chip library">${icons.icon("image", { size: 13 })} Library</span>
-        <button class="scope-chip toggle${wholeComputer ? " on" : ""}" type="button" data-command="search-whole-computer" aria-pressed="${wholeComputer}" title="Search every drive on this computer (system folders excluded)">${icons.icon("monitor", { size: 13 })} Whole computer</button>
+        <button class="scope-chip toggle${wholeComputer ? " on" : ""}" type="button" data-command="search-whole-computer" aria-pressed="${wholeComputer}" title="${state.info?.os === "darwin" ? "Search your home folder" : "Search every drive on this computer (system folders excluded)"}">${icons.icon("monitor", { size: 13 })} ${state.info?.os === "darwin" ? "Home folder" : "Whole computer"}</button>
         ${folders
           .map(
             (folder) => `
@@ -897,7 +936,7 @@
       <div class="view-head">
         <div class="view-title">
           <h1>Hotkeys</h1>
-          <p>Global shortcuts work while ShotTap is in the background. A shortcut is only shown as Active once Windows has actually granted it.</p>
+          <p>Active global shortcuts work while ShotTap is in the background.</p>
         </div>
       </div>
       <div class="settings-stack">
@@ -912,9 +951,13 @@
               </div>
               <div class="hotkey-binding">
                 ${statusPill(action.id)}
-                <button class="shortcut-button ${state.listeningAction === action.id ? "listening" : ""}" type="button" data-shortcut="${action.id}">
-                  ${state.listeningAction === action.id ? "Press keys…" : format.escapeHtml(format.accelerator(shortcutFor(action.id)))}
-                </button>
+                ${state.listeningAction === action.id
+                  ? `<form class="shortcut-entry" data-shortcut-entry>
+                      <input class="field" data-shortcut-text aria-label="Type the shortcut" placeholder="Ctrl+Shift+K" autocomplete="off" spellcheck="false" />
+                      <button class="button small" type="submit">Save</button>
+                      <button class="button small" type="button" data-command="cancel-shortcut">Cancel</button>
+                    </form>`
+                  : `<button class="shortcut-button" type="button" data-shortcut="${action.id}">${format.escapeHtml(format.accelerator(shortcutFor(action.id)))}</button>`}
               </div>
             </div>`
           ).join("")}
@@ -922,9 +965,8 @@
         <div class="note">
           ${icons.icon("info", { size: 16 })}
           <span>
-            Click a shortcut and press the new combination — every other ShotTap shortcut is paused while you do, so the
-            old binding cannot fire. If Windows or another application already owns the combination, registration fails and
-            the change is rolled back rather than leaving a shortcut that never fires. Press Esc to cancel.
+            Click a shortcut and press the new combination, or type it and select Save. Every other ShotTap shortcut is paused while you do, so the
+            old binding cannot fire. If the operating system or another application already uses the combination, your current shortcut stays active. Press Esc to cancel.
           </span>
         </div>
         <div class="note">
@@ -969,7 +1011,7 @@
           })}
           ${settingRow({
             title: "Bring ShotTap forward after screenshot",
-            description: "Off keeps the app in the background so the window you were working in stays active and Ctrl+V pastes straight away.",
+            description: "Off keeps the app in the background so you can paste into the window you were using.",
             control: toggleControl("bringToFrontAfterCapture", preferences.bringToFrontAfterCapture, "Bring ShotTap forward after screenshot")
           })}
         </section>
@@ -978,12 +1020,12 @@
           <div class="card-header">${icons.icon("recordFull", { size: 16 })}<h2>Recording</h2></div>
           ${settingRow({
             title: "Record system audio",
-            description: "Captures what the computer is playing. If Windows refuses the loopback stream the recording continues without audio and says so.",
-            control: toggleControl("recordSystemAudio", preferences.recordSystemAudio, "Record system audio")
+            description: state.info?.os === "win32" ? "Captures what the computer is playing. If the stream is unavailable, recording continues without system audio." : "System audio is available on Windows. You can enable microphone audio below.",
+            control: state.info?.os === "win32" ? toggleControl("recordSystemAudio", preferences.recordSystemAudio, "Record system audio") : ""
           })}
           ${settingRow({
             title: "Record microphone",
-            description: "Mixes your microphone into the recording alongside system audio.",
+            description: "Include your microphone in the recording.",
             control: toggleControl("recordMicrophone", preferences.recordMicrophone, "Record microphone")
           })}
           ${settingRow({
@@ -1072,6 +1114,15 @@
 
   function renderAboutView() {
     const info = state.info || {};
+    const update = state.updateCheck;
+    const checking = update?.status === "checking";
+    const updateMessage = {
+      checking: "Checking GitHub for the latest ShotTap release…",
+      available: `ShotTap ${update?.latest} is available on GitHub.`,
+      current: "You’re using the latest published release.",
+      "local-newer": `Your local build is newer than the latest published release (${update?.latest}).`,
+      unavailable: "Could not check for updates. Try again or open GitHub Releases."
+    }[update?.status] || "";
 
     return `
       <div class="view-head">
@@ -1090,6 +1141,12 @@
             </div>
           </div>
           ${settingRow({ title: "Version", description: "Installed ShotTap build", control: `<span class="badge">${format.escapeHtml(info.version || "—")}</span>` })}
+          ${settingRow({
+            title: "Updates",
+            description: `<span role="status">${format.escapeHtml(updateMessage || "Check GitHub for a newer release.")}</span>`,
+            control: `<button class="button" type="button" data-command="check-for-updates" ${checking ? "disabled" : ""}>Check for updates</button>
+              ${update && !checking ? '<button class="button" type="button" data-command="open-releases">GitHub Releases</button>' : ""}`
+          })}
           ${settingRow({ title: "Electron", description: "Application runtime", control: `<span class="badge">${format.escapeHtml(info.electron || "—")}</span>` })}
           ${settingRow({ title: "Chromium", description: "Rendering and capture engine", control: `<span class="badge">${format.escapeHtml(info.chrome || "—")}</span>` })}
           ${settingRow({ title: "Node", description: "Main process runtime", control: `<span class="badge">${format.escapeHtml(info.node || "—")}</span>` })}
@@ -1099,59 +1156,36 @@
   }
 
   // -------------------------------------------------------------------------
-  // Inspector
+  // Capture information
   // -------------------------------------------------------------------------
-  function inspectorAction(command, iconName, label, options = {}) {
-    return `<button class="inspector-action ${options.destructive ? "destructive" : ""}" type="button" data-item-command="${command}" title="${label}" aria-label="${label}">${icons.icon(iconName, { size: 17 })}<span>${label}</span></button>`;
-  }
+  function openItemInfo(item) {
+    const dialog = elements.infoDialog;
+    if (dialog.open) return;
 
-  function renderInspector() {
-    const item = selectedItem();
-
-    if (!item) {
-      elements.inspector.hidden = true;
-      elements.inspector.innerHTML = "";
-      return;
-    }
-
-    const preferences = state.settings.preferences;
+    infoItemId = item.id;
+    infoTrigger = elements.main.querySelector(`[data-menu="${CSS.escape(item.id)}"]`);
     const isVideo = item.type === "video";
     const version = item.editedAt || item.createdAt;
     const inTrash = Boolean(item.trashedAt);
-    const fullPath = `${state.settings.saveDirectory}\\${item.relPath.replace(/\//g, "\\")}`;
+    const separator = state.info?.os === "win32" ? "\\" : "/";
+    const directory = state.settings.saveDirectory.replace(/[\\/]$/, "");
+    const fullPath = [directory, ...item.relPath.split("/")].join(separator);
 
     const preview = isVideo
       ? `<video src="${format.mediaUrl(item.relPath, version)}" controls preload="metadata" ${item.thumb ? `poster="${format.mediaUrl(item.thumb, version)}"` : ""}></video>`
       : `<img src="${format.mediaUrl(item.relPath, version)}" alt="${format.escapeHtml(item.name)}" />`;
 
-    const actions = inTrash
-      ? [inspectorAction("restore", "restore", "Restore"), inspectorAction("delete", "trash", "Delete", { destructive: true })]
-      : [
-          inspectorAction("open", "open", isVideo ? "Play" : "Open"),
-          !isVideo ? inspectorAction("copy", "copy", "Copy") : "",
-          !isVideo ? inspectorAction("edit", "pencil", "Edit") : "",
-          inspectorAction("reveal", "folder", "Folder"),
-          inspectorAction("favorite", "star", item.favorite ? "Unstar" : "Star"),
-          inspectorAction("trash", "trash", "Delete", { destructive: true })
-        ];
-
-    elements.inspector.hidden = false;
-    elements.inspector.innerHTML = `
-      <div class="inspector-head">
-        <button class="icon-button" type="button" data-command="close-inspector" aria-label="Close details" title="Close details">${icons.icon("close", { size: 16 })}</button>
+    dialog.innerHTML = `
+      <div class="info-head">
+        <div>
+          <h2 id="infoTitle">${format.escapeHtml(item.name)}</h2>
+          <p>${format.escapeHtml(item.format)} ${isVideo ? "video" : "image"}${inTrash ? " · in Trash" : ""}</p>
+        </div>
+        <form method="dialog">
+          <button class="icon-button" type="submit" aria-label="Close Get Info" title="Close Get Info" autofocus>${icons.icon("close", { size: 16 })}</button>
+        </form>
       </div>
-      <div class="inspector-preview">${preview}</div>
-      <div class="inspector-title">
-        <h2>${format.escapeHtml(item.name)}</h2>
-        <button class="star-button" type="button" data-star="${item.id}" aria-pressed="${item.favorite}" aria-label="${item.favorite ? "Remove from favorites" : "Add to favorites"}" title="${item.favorite ? "Remove from favorites" : "Add to favorites"}">${icons.icon("star", { size: 17 })}</button>
-      </div>
-      <p class="inspector-sub">
-        ${format.escapeHtml(item.format)} ${isVideo ? "video" : "image"} · ${format.fileSize(item.size)} · ${item.width} × ${item.height}
-        ${inTrash ? " · in Trash" : ""}
-      </p>
-      <div class="inspector-actions">${actions.join("")}</div>
-
-      <div class="section-title">Details</div>
+      <div class="info-preview">${preview}</div>
       <dl class="detail-list">
         <div class="detail-row"><dt>Captured</dt><dd>${format.relativeDate(item.createdAt)}</dd></div>
         ${isVideo ? `<div class="detail-row"><dt>Duration</dt><dd>${format.duration(item.durationMs)}</dd></div>` : ""}
@@ -1160,18 +1194,35 @@
         <div class="detail-row"><dt>File size</dt><dd>${format.fileSize(item.size)}</dd></div>
         ${item.editedAt ? `<div class="detail-row"><dt>Edited</dt><dd>${format.relativeDate(item.editedAt)}</dd></div>` : ""}
         <div class="detail-row"><dt>Saved to</dt><dd class="path" title="${format.escapeHtml(fullPath)}">${format.escapeHtml(fullPath)}</dd></div>
-      </dl>
-
-      <div class="section-title">Capture preferences</div>
-      <div class="pref-row">
-        <label for="inspectorAutoCopy">Auto copy to clipboard</label>
-        <input class="switch" id="inspectorAutoCopy" type="checkbox" data-preference="autoCopyAfterCapture" ${preferences.autoCopyAfterCapture ? "checked" : ""} />
-      </div>
-      <div class="pref-row">
-        <label for="inspectorBringToFront">Bring to front after capture</label>
-        <input class="switch" id="inspectorBringToFront" type="checkbox" data-preference="bringToFrontAfterCapture" ${preferences.bringToFrontAfterCapture ? "checked" : ""} />
-      </div>`;
+      </dl>`;
+    dialog.showModal();
   }
+
+  function isInfoBackdrop(event) {
+    if (event.target !== elements.infoDialog) return false;
+    const rect = elements.infoDialog.getBoundingClientRect();
+    return event.clientX < rect.left || event.clientX > rect.right ||
+      event.clientY < rect.top || event.clientY > rect.bottom;
+  }
+
+  let pressedInfoBackdrop = false;
+  elements.infoDialog.addEventListener("pointerdown", (event) => {
+    pressedInfoBackdrop = isInfoBackdrop(event);
+  });
+  elements.infoDialog.addEventListener("click", (event) => {
+    if (pressedInfoBackdrop && isInfoBackdrop(event)) elements.infoDialog.close();
+    pressedInfoBackdrop = false;
+  });
+  elements.infoDialog.addEventListener("close", () => {
+    if (elements.infoDialog.open) return;
+
+    elements.infoDialog.innerHTML = "";
+    const trigger = infoTrigger?.isConnected ? infoTrigger
+      : infoItemId && elements.main.querySelector(`[data-menu="${CSS.escape(infoItemId)}"]`);
+    (trigger || elements.main).focus({ preventScroll: true });
+    infoItemId = null;
+    infoTrigger = null;
+  });
 
   // -------------------------------------------------------------------------
   // Render entry points
@@ -1190,14 +1241,18 @@
       similar: renderSimilarView
     };
 
+    finishSelectionDrag(true);
+    const focusedCheckbox = document.activeElement?.dataset.checkItem;
     elements.main.innerHTML = renderers[state.view] ? renderers[state.view]() : renderLibraryView(state.view);
+    if (focusedCheckbox) {
+      elements.main.querySelector(`[data-check-item="${CSS.escape(focusedCheckbox)}"]`)?.focus({ preventScroll: true });
+    }
   }
 
   function render() {
     renderNav();
     renderSidebarShortcut();
     renderMain();
-    renderInspector();
     renderRecordingBar();
   }
 
@@ -1206,6 +1261,12 @@
       return;
     }
 
+    if (state.view !== view) {
+      if (elements.infoDialog.open) elements.infoDialog.close();
+      if (state.listeningAction) stopShortcutCapture();
+      finishSelectionDrag(true);
+      state.checkedIds.clear();
+    }
     state.view = view;
     closeMenu();
     render();
@@ -1244,6 +1305,9 @@
     }
 
     switch (command) {
+      case "info":
+        openItemInfo(item);
+        break;
       case "open":
         await api.library.open(id);
         break;
@@ -1264,22 +1328,12 @@
         break;
       case "trash":
         await api.library.trash(id);
-
-        if (state.selectedId === id) {
-          state.selectedId = null;
-        }
-
         break;
       case "restore":
         await api.library.restore(id);
         break;
       case "delete":
         await api.library.deletePermanently(id);
-
-        if (state.selectedId === id) {
-          state.selectedId = null;
-        }
-
         break;
       default:
         break;
@@ -1321,6 +1375,7 @@
           { separator: true },
           { command: "trash", icon: "trash", label: "Move to Trash", destructive: true }
         ];
+    entries.unshift({ command: "info", icon: "info", label: "Get Info" });
 
     const menu = document.createElement("div");
     menu.className = "context-menu";
@@ -1342,9 +1397,143 @@
   // -------------------------------------------------------------------------
   // Events
   // -------------------------------------------------------------------------
-  function selectItem(id) {
-    state.selectedId = state.selectedId === id ? null : id;
-    render();
+  function syncCheckedItems(items = elements.main.querySelectorAll(".media-selection [data-id]")) {
+    for (const item of items) {
+      const checked = state.checkedIds.has(item.dataset.id);
+      item.dataset.checked = String(checked);
+      item.querySelector(".item-checkbox").checked = checked;
+    }
+  }
+
+  function syncSelectionToolbar() {
+    const toolbar = elements.main.querySelector("[data-selection-toolbar]");
+    if (!toolbar) return;
+
+    const count = state.checkedIds.size;
+    toolbar.hidden = count === 0;
+    toolbar.querySelector("[data-selection-count]").textContent = `${count} selected`;
+  }
+
+  function toggleChecked(id, checked = !state.checkedIds.has(id)) {
+    if (checked) state.checkedIds.add(id);
+    else state.checkedIds.delete(id);
+    syncCheckedItems();
+    syncSelectionToolbar();
+  }
+
+  function finishSelectionDrag(cancelled) {
+    const drag = selectionDrag;
+    if (!drag) return;
+
+    selectionDrag = null;
+    if (!drag.box) return;
+
+    cancelAnimationFrame(drag.frame);
+    drag.box.remove();
+    drag.surface.classList.remove("selecting");
+    if (drag.surface.hasPointerCapture(drag.pointerId)) drag.surface.releasePointerCapture(drag.pointerId);
+    if (cancelled) state.checkedIds = drag.previous;
+    syncCheckedItems();
+    syncSelectionToolbar();
+  }
+
+  function drawSelectionDrag(drag) {
+    const main = elements.main;
+    const bounds = main.getBoundingClientRect();
+    const edge = 36;
+    const scrollBefore = main.scrollTop;
+    if (drag.y > bounds.bottom - edge) main.scrollBy({ top: 18, behavior: "instant" });
+    else if (drag.y < bounds.top + edge) main.scrollBy({ top: -18, behavior: "instant" });
+
+    const endX = Math.max(bounds.left, Math.min(drag.x, bounds.right));
+    const endY = Math.max(bounds.top, Math.min(drag.y, bounds.bottom));
+    const scrollOffset = drag.scrollTop - main.scrollTop;
+    const startY = drag.startY + scrollOffset;
+    const left = Math.min(drag.startX, endX);
+    const right = Math.max(drag.startX, endX);
+    const selectionTop = Math.min(startY, endY);
+    const selectionBottom = Math.max(startY, endY);
+    const boxTop = Math.max(bounds.top, drag.surfaceTop + scrollOffset, selectionTop);
+    const boxBottom = Math.min(bounds.bottom, selectionBottom);
+    Object.assign(drag.box.style, {
+      left: `${left}px`,
+      top: `${boxTop}px`,
+      width: `${Math.max(1, right - left)}px`,
+      height: `${Math.max(0, boxBottom - boxTop)}px`
+    });
+
+    const selected = new Set(drag.additive ? drag.previous : []);
+    for (const { item, rect } of drag.targets) {
+      if (rect.left <= right && rect.right >= left &&
+        rect.top + scrollOffset <= selectionBottom && rect.bottom + scrollOffset >= selectionTop) {
+        selected.add(item.dataset.id);
+      }
+    }
+    const changed = drag.targets.filter(({ item }) => selected.has(item.dataset.id) !== state.checkedIds.has(item.dataset.id));
+    state.checkedIds = selected;
+    syncCheckedItems(changed.map(({ item }) => item));
+    drag.frame = main.scrollTop !== scrollBefore ? requestAnimationFrame(() => drawSelectionDrag(drag)) : null;
+  }
+
+  elements.main.addEventListener("pointerdown", (event) => {
+    const surface = event.target.closest(".media-selection");
+    if (selectionDrag || !surface || event.button !== 0 || event.pointerType === "touch" ||
+      event.target.closest("button, input, a")) return;
+
+    selectionDrag = {
+      surface, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY,
+      scrollTop: elements.main.scrollTop, previous: new Set(state.checkedIds),
+      additive: event.ctrlKey || event.metaKey || event.shiftKey
+    };
+  });
+
+  window.addEventListener("pointerdown", () => { suppressDragClick = false; }, true);
+  window.addEventListener("pointermove", (event) => {
+    const drag = selectionDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    if (drag.box) {
+      cancelAnimationFrame(drag.frame);
+      drag.frame = requestAnimationFrame(() => drawSelectionDrag(drag));
+      return;
+    }
+    if (Math.hypot(drag.x - drag.startX, drag.y - drag.startY) < 5) return;
+
+    suppressDragClick = true;
+    drag.surface.setPointerCapture(event.pointerId);
+    drag.surface.classList.add("selecting");
+    drag.surfaceTop = drag.surface.getBoundingClientRect().top;
+    drag.targets = Array.from(drag.surface.querySelectorAll("[data-id]"), (item) => ({
+      item,
+      rect: item.getBoundingClientRect()
+    }));
+    drag.box = document.createElement("div");
+    drag.box.className = "selection-rectangle";
+    drag.box.setAttribute("aria-hidden", "true");
+    document.body.append(drag.box);
+    drawSelectionDrag(drag);
+  });
+
+  window.addEventListener("pointerup", (event) => {
+    const drag = selectionDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+    if (drag.box) {
+      cancelAnimationFrame(drag.frame);
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+      drawSelectionDrag(drag);
+    }
+    finishSelectionDrag(false);
+  });
+  window.addEventListener("pointercancel", () => finishSelectionDrag(true));
+  elements.main.addEventListener("dragstart", (event) => {
+    if (event.target.closest(".media-selection")) event.preventDefault();
+  });
+
+  function checkedItemsInOrder() {
+    return applyFilters(itemsForView(state.view)).map((item) => item.id).filter((id) => state.checkedIds.has(id));
   }
 
   async function trashItemsFromView(view) {
@@ -1355,11 +1544,6 @@
     }
 
     await api.library.trashMany(ids);
-
-    if (ids.includes(state.selectedId)) {
-      state.selectedId = null;
-      render();
-    }
   }
 
   async function copyAllForCurrentView() {
@@ -1373,6 +1557,10 @@
   }
 
   document.addEventListener("click", async (event) => {
+    if (suppressDragClick && event.detail > 0) {
+      suppressDragClick = false;
+      return;
+    }
     const target = event.target;
 
     const menuButton = target.closest("[data-menu]");
@@ -1399,7 +1587,7 @@
 
     if (itemCommand) {
       event.stopPropagation();
-      await runItemCommand(itemCommand.dataset.itemCommand, itemCommand.dataset.id || state.selectedId);
+      await runItemCommand(itemCommand.dataset.itemCommand, itemCommand.dataset.id);
       return;
     }
 
@@ -1486,13 +1674,31 @@
     if (commandButton) {
       const command = commandButton.dataset.command;
 
-      if (command === "close-inspector") {
-        state.selectedId = null;
-        render();
-      } else if (command === "empty-trash") {
+      if (command === "empty-trash") {
         await api.library.emptyTrash();
       } else if (command === "trash-captures") {
         await trashItemsFromView("captures");
+      } else if (command === "trash-recordings") {
+        await trashItemsFromView("recordings");
+      } else if (command === "copy-selected") {
+        await api.library.copyMany(checkedItemsInOrder());
+      } else if (command === "trash-selected") {
+        await api.library.trashMany(checkedItemsInOrder());
+      } else if (command === "clear-selection") {
+        state.checkedIds.clear();
+        syncCheckedItems();
+        syncSelectionToolbar();
+      } else if (command === "check-for-updates") {
+        if (state.updateCheck?.status === "checking") return;
+        state.updateCheck = { status: "checking" };
+        renderMain();
+        state.updateCheck = await api.checkForUpdates().catch(() => ({ status: "unavailable" }));
+        if (state.view === "about") renderMain();
+      } else if (command === "cancel-shortcut") {
+        await stopShortcutCapture();
+        render();
+      } else if (command === "open-releases") {
+        await api.openReleases().catch(() => showToast({ message: "Could not open GitHub Releases.", tone: "error" }));
       } else if (command === "trash-clipboard") {
         await trashItemsFromView("clipboard");
       } else if (command === "clear-capture-queue") {
@@ -1550,6 +1756,11 @@
     const card = target.closest("[data-id]");
 
     if (card) {
+      if (target.closest("[data-check-item]")) return;
+      if (supportsMultiSelect(state.view) && (event.ctrlKey || event.metaKey)) {
+        toggleChecked(card.dataset.id);
+        return;
+      }
       if (state.view === "editor") {
         const item = state.items.find((entry) => entry.id === card.dataset.id);
 
@@ -1560,7 +1771,6 @@
         return;
       }
 
-      selectItem(card.dataset.id);
     }
   });
 
@@ -1574,6 +1784,7 @@
   });
 
   document.addEventListener("dblclick", async (event) => {
+    if (event.target.closest("button, input") || event.ctrlKey || event.metaKey) return;
     const card = event.target.closest("[data-id]");
 
     if (card) {
@@ -1622,7 +1833,9 @@
   elements.main.addEventListener("change", async (event) => {
     const control = event.target;
 
-    if (control.dataset.control === "sort") {
+    if (control.dataset.checkItem) {
+      toggleChecked(control.dataset.checkItem, control.checked);
+    } else if (control.dataset.control === "sort") {
       state.sort = control.value;
       renderMain();
     } else if (control.dataset.control === "filter") {
@@ -1644,13 +1857,12 @@
 
       if (nextInput) {
         nextInput.focus();
-        nextInput.setSelectionRange(selectionStart, selectionStart);
+        if (selectionStart !== null) nextInput.setSelectionRange(selectionStart, selectionStart);
       }
     }
   });
 
-  // Preference switches exist in both Settings and the inspector; both write the
-  // same setting and every copy re-renders from the returned state.
+  // Preference switches re-render using the persisted settings.
   document.addEventListener("change", async (event) => {
     const control = event.target;
 
@@ -1693,7 +1905,7 @@
     }
 
     if (event.metaKey) {
-      parts.push("Super");
+      parts.push(state.info?.os === "darwin" ? "Command" : "Super");
     }
 
     let key = "";
@@ -1737,6 +1949,10 @@
       }[event.code] || "";
     }
 
+    if (!key && /^[a-z0-9]$|^F(?:[1-9]|1[0-9]|2[0-4])$/i.test(event.key)) {
+      key = event.key.toUpperCase();
+    }
+
     if (!key || parts.length === 0) {
       return "";
     }
@@ -1750,7 +1966,8 @@
     }
 
     state.listeningAction = action;
-    await api.settings.beginShortcutCapture();
+    const result = await api.settings.beginShortcutCapture();
+    if (!result?.ok && state.listeningAction === action) state.listeningAction = null;
     render();
   }
 
@@ -1760,8 +1977,35 @@
     return result;
   }
 
+  async function saveShortcut(accelerator) {
+    const action = state.listeningAction;
+    if (!action) return;
+
+    state.listeningAction = null;
+    const result = await api.settings.setShortcut(action, accelerator);
+    if (result?.settings) state.settings = result.settings;
+    if (!result?.ok) {
+      showToast({ message: result?.message || "That shortcut could not be used.", tone: "error" });
+      await api.settings.endShortcutCapture();
+    }
+    render();
+  }
+
+  elements.main.addEventListener("submit", (event) => {
+    if (!event.target.matches("[data-shortcut-entry]")) return;
+
+    event.preventDefault();
+    const accelerator = event.target.querySelector("[data-shortcut-text]").value.trim()
+      .split("+").map((part) => part.trim()).join("+");
+    if (accelerator) saveShortcut(accelerator);
+  });
+
   window.addEventListener("keydown", async (event) => {
+    if (elements.infoDialog.open) return;
     if (state.listeningAction) {
+      if (event.key !== "Escape" && event.target.matches?.("[data-shortcut-text], [data-shortcut-entry] button")) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
 
@@ -1777,35 +2021,45 @@
         return;
       }
 
-      const action = state.listeningAction;
-      state.listeningAction = null;
-      const result = await api.settings.setShortcut(action, accelerator);
-
-      if (result?.settings) {
-        state.settings = result.settings;
-      }
-
-      if (!result?.ok) {
-        showToast({ message: result?.message || "That shortcut could not be used.", tone: "error" });
-        await api.settings.endShortcutCapture();
-      }
-
-      render();
+      await saveShortcut(accelerator);
       return;
     }
 
     if (event.key === "Escape") {
-      if (openMenu) {
+      if (selectionDrag) {
+        finishSelectionDrag(true);
+      } else if (openMenu) {
         closeMenu();
-      } else if (state.selectedId && !window.SCEditor.isOpen()) {
-        state.selectedId = null;
-        render();
+      } else if (state.checkedIds.size && !window.SCEditor.isOpen()) {
+        state.checkedIds.clear();
+        syncCheckedItems();
+        syncSelectionToolbar();
+      }
+    }
+    if (event.target.matches?.(".media-card[data-id], .media-row[data-id]") && !window.SCEditor.isOpen()) {
+      if (event.key === " " && supportsMultiSelect(state.view)) {
+        event.preventDefault();
+        toggleChecked(event.target.dataset.id);
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        if (state.view === "editor") event.target.click();
+        else if (state.view !== "trash") await runItemCommand("open", event.target.dataset.id);
       }
     }
   });
 
-  window.addEventListener("blur", () => closeMenu());
-  window.addEventListener("resize", () => closeMenu());
+  window.addEventListener("blur", () => {
+    closeMenu();
+    finishSelectionDrag(true);
+    if (state.listeningAction) {
+      stopShortcutCapture();
+      renderMain();
+    }
+  });
+  window.addEventListener("resize", () => {
+    closeMenu();
+    finishSelectionDrag(true);
+  });
 
   // -------------------------------------------------------------------------
   // Main process events
@@ -1815,8 +2069,8 @@
     state.sessionItemIds = payload.sessionItemIds;
     state.lastCopy = payload.lastCopy;
 
-    if (state.selectedId && !state.items.some((item) => item.id === state.selectedId)) {
-      state.selectedId = null;
+    if (elements.infoDialog.open && !state.items.some((item) => item.id === infoItemId)) {
+      elements.infoDialog.close();
     }
 
     render();
@@ -1824,6 +2078,9 @@
 
   api.onSettings((payload) => {
     state.settings = payload;
+    if (state.listeningAction && payload.shortcutStatus?.[state.listeningAction]?.status !== "suspended") {
+      state.listeningAction = null;
+    }
     render();
   });
 
@@ -1886,7 +2143,6 @@
   window.__shottapTest = {
     navigate,
     state,
-    selectItem,
     runItemCommand,
     findSimilarForItem
   };

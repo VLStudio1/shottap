@@ -6,6 +6,25 @@ This project follows the spirit of [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-31
+
+### Added
+
+- Select multiple screenshots or recordings with checkboxes or a click-and-drag rectangle, then copy them or move them to Trash.
+- Clear all recordings from the Recordings view and restore them from Trash.
+- Copy the newest saved screenshot with a customizable global shortcut.
+- Check the latest published GitHub release from About ShotTap.
+
+### Changed
+
+- Upgrade Electron to 45 and refresh the build dependency lockfile.
+- Open capture details from **More actions → Get Info** in a dismissible overlay.
+
+### Fixed
+
+- Restore global shortcuts after sleep or unlock, and when shortcut editing is interrupted by switching away.
+- Keep the main window minimized after a successful background screenshot when bring-to-front is off.
+
 ## [0.6.4] - 2026-11-10
 
 ### Fixed

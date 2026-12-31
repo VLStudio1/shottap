@@ -14,6 +14,8 @@ function subscribe(channel) {
 
 contextBridge.exposeInMainWorld("shottap", {
   getState: () => ipcRenderer.invoke("app:get-state"),
+  checkForUpdates: () => ipcRenderer.invoke("app:check-for-updates"),
+  openReleases: () => ipcRenderer.invoke("app:open-releases"),
   run: (action) => ipcRenderer.invoke("action:run", String(action)),
   stopRecording: () => ipcRenderer.invoke("recording:stop"),
   clearCaptureQueue: () => ipcRenderer.invoke("session:clear-capture-queue"),

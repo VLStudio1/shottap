@@ -90,6 +90,7 @@ function revealMain({ focus }) {
   }
 
   if (window.isMinimized()) {
+    if (!focus) return;
     window.restore();
   }
 
@@ -142,6 +143,10 @@ function closeRecorderWindow() {
 
 function isRecorderWindow(webContents) {
   return Boolean(recorderWindow && !recorderWindow.isDestroyed() && recorderWindow.webContents === webContents);
+}
+
+function isRecorderFrame(frame) {
+  return Boolean(frame && recorderWindow && !recorderWindow.isDestroyed() && recorderWindow.webContents.mainFrame === frame);
 }
 
 // The overlay must vanish the instant the drag ends — any delay here reads as
@@ -218,7 +223,9 @@ function requestSelection(mode) {
     selectionContext.set(window.webContents.id, { mode, bounds: display.bounds, displayId: display.id });
     window.setAlwaysOnTop(true, "screen-saver");
     window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-    window.loadFile(path.join(SELECTION_DIR, "selection.html"));
+    window.loadFile(path.join(SELECTION_DIR, "selection.html")).catch(() => {
+      if (!window.isDestroyed()) window.destroy();
+    });
 
     // An overlay can go away without a finish/cancel round trip — Alt+F4, a
     // page that never loads, a display disconnected mid-drag. Once the last one
@@ -245,6 +252,10 @@ function requestSelection(mode) {
       window.setBounds(display.bounds);
       window.show();
       window.focus();
+    });
+
+    window.webContents.once("render-process-gone", () => {
+      if (!window.isDestroyed()) window.destroy();
     });
   }
 
@@ -290,7 +301,7 @@ function normalizeSelectionResult(rect, config) {
 // up inside its own screenshot, then puts it back exactly as it was.
 async function withHiddenMainWindow(work) {
   const window = getMainWindow();
-  const wasVisible = Boolean(window && window.isVisible());
+  const wasVisible = Boolean(window && window.isVisible() && !window.isMinimized());
 
   if (wasVisible) {
     window.hide();
@@ -316,6 +327,7 @@ module.exports = {
   getMainWindow,
   getRecorderWindow,
   isRecorderWindow,
+  isRecorderFrame,
   isSelectionWindow,
   normalizeSelectionResult,
   requestSelection,

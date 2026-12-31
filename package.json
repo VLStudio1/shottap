@@ -1,7 +1,7 @@
 {
   "name": "shottap",
-  "version": "0.6.4",
-  "description": "Keyboard-first screenshots and screen recording for Windows with cleanup shortcuts.",
+  "version": "0.7.0",
+  "description": "Keyboard-first screenshots and screen recording with a local capture library.",
   "author": "VeraLayer Studio LLC",
   "license": "MIT",
   "repository": {
@@ -28,7 +28,8 @@
     "selftest": "node test/run-selftest.js",
     "docs:screenshots": "node test/run-docs-screenshots.js",
     "pack": "electron-builder --dir",
-    "dist": "electron-builder --win"
+    "dist": "electron-builder --win",
+    "dist:mac": "electron-builder --mac --x64 --arm64"
   },
   "build": {
     "appId": "com.veralayerstudio.shottap",
@@ -49,6 +50,15 @@
         "portable"
       ]
     },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "minimumSystemVersion": "13.0",
+      "target": ["dmg"],
+      "artifactName": "ShotTap-${version}-${arch}.${ext}",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "ShotTap records your microphone when you enable microphone audio."
+      }
+    },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
@@ -62,14 +72,18 @@
     }
   },
   "devDependencies": {
-    "electron": "^42.11.18",
+    "electron": "^45.8.3",
     "electron-builder": "^26.18.1"
   },
   "overrides": {
-    "minimatch": "11.0.5",
+    "minimatch": "11.0.31",
     "@electron/get": {
       "undici": "7.30.2"
+    },
+    "cross-spawn": "8.0.0",
+    "tar": "8.2.3",
+    "app-builder-lib": {
+      "semver": "7.8.6"
     }
-  },
-  "dependencies": {}
+  }
 }

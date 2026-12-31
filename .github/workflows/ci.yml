@@ -17,8 +17,11 @@ permissions:
 
 jobs:
   test:
-    name: Test
-    runs-on: windows-latest
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [windows-latest, macos-15]
 
     steps:
       - name: Checkout
@@ -35,3 +38,18 @@ jobs:
 
       - name: Run tests
         run: npm test
+
+      - name: Build macOS preview
+        if: runner.os == 'macOS'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npm run dist:mac -- --publish never -c.mac.identity=- -c.mac.hardenedRuntime=false
+
+      - name: Upload macOS preview
+        if: runner.os == 'macOS' && github.event_name == 'push'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ShotTap-macOS-preview
+          path: dist/ShotTap-*.dmg
+          if-no-files-found: error
+          compression-level: 0

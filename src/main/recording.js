@@ -62,15 +62,15 @@ function isRecording() {
 // sources[0]) choose.
 function installDisplayMediaHandler(targetSession = session.defaultSession) {
   targetSession.setDisplayMediaRequestHandler(
-    (_request, callback) => {
-      if (!pendingSource) {
-        callback({});
+    ({ frame, audioRequested }, callback) => {
+      if (!pendingSource || !windows.isRecorderFrame(frame)) {
+        callback(null);
         return;
       }
 
       callback({
         video: pendingSource.source,
-        audio: pendingSource.systemAudio ? "loopback" : undefined
+        audio: pendingSource.systemAudio && audioRequested ? "loopback" : undefined
       });
     },
     { useSystemPicker: false }
@@ -312,14 +312,22 @@ async function start({ mode, preferences }) {
     return { ok: false, message: "Could not work out which display to record." };
   }
 
-  const source = await sourceForDisplay(display);
+  let source;
+  let destination;
+  try {
+    source = await sourceForDisplay(display);
+    if (source) destination = await library.reserveRecordingPath("webm");
+  } catch (_error) {
+    setState(STATE.IDLE);
+    return { ok: false, message: "Could not access the capture source or save location." };
+  }
 
   if (!source) {
     setState(STATE.IDLE);
     return { ok: false, message: "Could not match that display to a capture source." };
   }
 
-  const { filePath, relPath } = await library.reserveRecordingPath("webm");
+  const { filePath, relPath } = destination;
   const stream = fs.createWriteStream(filePath);
 
   // createWriteStream reports open failures asynchronously. An 'error' event
@@ -338,7 +346,8 @@ async function start({ mode, preferences }) {
     requestStop();
   });
 
-  pendingSource = { source, systemAudio: preferences.recordSystemAudio };
+  const systemAudio = process.platform === "win32" && preferences.recordSystemAudio;
+  pendingSource = { source, systemAudio };
   session_ = {
     mode,
     filePath,
@@ -374,7 +383,7 @@ async function start({ mode, preferences }) {
     crop,
     frameRate: preferences.recordingFrameRate,
     targetHeight: targetHeightFor(preferences.recordingQuality),
-    systemAudio: preferences.recordSystemAudio,
+    systemAudio,
     microphone: preferences.recordMicrophone,
     chunkMs: 2000
   };

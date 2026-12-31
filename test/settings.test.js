@@ -33,6 +33,7 @@ test("a v1 settings file keeps its shortcuts and gains default cleanup shortcuts
   assert.equal(normalized.shortcuts.screenshotArea, "Ctrl+Shift+1");
   assert.equal(normalized.shortcuts.screenshotFullScreen, "Ctrl+Shift+2");
   assert.equal(normalized.shortcuts.copyAll, "Ctrl+Shift+3");
+  assert.equal(normalized.shortcuts.copyLatest, "Ctrl+Alt+2");
   assert.equal(normalized.shortcuts.clearAll, "Ctrl+Alt+8");
   assert.equal(normalized.shortcuts.emptyTrash, "Ctrl+Alt+9");
   assert.equal(normalized.preferences.bringToFrontAfterCapture, true);

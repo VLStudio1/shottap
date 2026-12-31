@@ -12,6 +12,7 @@ const CAPTURE_ACTIONS = [
   "recordArea",
   "recordFullScreen",
   "copyAll",
+  "copyLatest",
   "clearAll",
   "emptyTrash"
 ];
@@ -22,6 +23,7 @@ const DEFAULT_SHORTCUTS = {
   recordArea: "Ctrl+Alt+6",
   recordFullScreen: "Ctrl+Alt+7",
   copyAll: "Ctrl+Alt+3",
+  copyLatest: "Ctrl+Alt+2",
   clearAll: "Ctrl+Alt+8",
   emptyTrash: "Ctrl+Alt+9"
 };

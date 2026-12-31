@@ -1,22 +1,23 @@
 // Clipboard integration.
 //
-// Two paths, chosen by what has to land on the clipboard:
+// Clipboard paths are chosen by what has to land on the clipboard:
 //
 //   * A single bitmap goes straight through Electron's native API. Nothing to
 //     spawn, nothing to clean up, and it is fast enough to run inside the
 //     capture itself.
-//   * A multi-file drop (CF_HDROP) has no Electron API at all, so it still goes
-//     through Windows. What changed is that it no longer pays for a new
+//   * Windows keeps the native file drop and composite bitmap in one payload
+//     through a helper. It does not pay for a new
 //     powershell.exe on every copy: one STA helper starts when the app boots,
 //     keeps System.Windows.Forms loaded, and answers newline-delimited JSON
 //     requests on stdin. Process start plus assembly load was the whole reason
 //     Copy All took a second or more; warm, a copy is a pipe write and a
-//     clipboard call.
+//     clipboard call. macOS uses Electron's native file references and image
+//     formats.
 //
 // If the helper cannot start or stops answering, each copy falls back to the
 // old one-shot invocation so a copy never simply fails.
 
-const { clipboard, nativeImage } = require("electron");
+const { clipboard, ClipboardItem, nativeImage } = require("electron");
 const { execFile, spawn } = require("child_process");
 const fs = require("fs/promises");
 const os = require("os");
@@ -32,24 +33,35 @@ let worker = null;
 let nextRequestId = 1;
 let spawnFailures = 0;
 
-function copyImageFile(filePath) {
-  const image = nativeImage.createFromPath(filePath);
+async function copyImageFile(filePath) {
+  if (!filePath) return { ok: false, message: "Could not find this screenshot." };
 
-  if (image.isEmpty()) {
-    return false;
+  try {
+    if (process.platform === "win32") {
+      // The helper retries when another application is reading the clipboard.
+      // Send the bitmap format alone, so paste inserts the screenshot itself.
+      await copyViaWindows({ op: "copy", image: filePath });
+      return { ok: true, message: "Screenshot copied to the clipboard." };
+    }
+    if (await copyImage(nativeImage.createFromPath(filePath))) {
+      return { ok: true, message: "Screenshot copied to the clipboard." };
+    }
+  } catch (error) {
+    return { ok: false, message: `Could not copy this screenshot: ${error.message}` };
   }
-
-  clipboard.writeImage(image);
-
-  return true;
+  return { ok: false, message: "Could not copy this screenshot." };
 }
 
-function copyImage(image) {
+function pngBlob(image) {
+  return new Blob([image.toPNG()], { type: "image/png" });
+}
+
+async function copyImage(image) {
   if (!image || image.isEmpty()) {
     return false;
   }
 
-  clipboard.writeImage(image);
+  await clipboard.write([new ClipboardItem({ "image/png": pngBlob(image) })]);
 
   return true;
 }
@@ -604,6 +616,15 @@ async function copyViaOneShot(payload) {
   }
 }
 
+async function copyViaWindows(payload) {
+  try {
+    await request(payload);
+  } catch (error) {
+    if (error.reachedWindows) throw error;
+    await copyViaOneShot(payload);
+  }
+}
+
 function buildPayload(filePaths, imagePaths, options = {}) {
   const files = filePaths.filter(Boolean);
   const images = imagePaths.filter(Boolean);
@@ -636,22 +657,27 @@ async function copyFiles(filePaths, imagePaths = [], options = {}) {
   const count = payload.files.length;
   const message = `Copied ${count} file${count === 1 ? "" : "s"} to the clipboard.`;
 
-  try {
-    await request(payload);
-
-    return { ok: true, message };
-  } catch (helperError) {
-    if (helperError.reachedWindows) {
-      return { ok: false, message: `Could not copy files: ${helperError.message}` };
-    }
-
+  if (process.platform !== "win32") {
     try {
-      await copyViaOneShot(payload);
-
+      const formats = {
+        "text/uri-list": payload.files.map(fileUrl).join("\r\n"),
+        "text/plain": payload.text
+      };
+      if (payload.html) formats["text/html"] = payload.html;
+      const image = payload.image && nativeImage.createFromPath(payload.image);
+      if (image && !image.isEmpty()) formats["image/png"] = pngBlob(image);
+      await clipboard.write([new ClipboardItem(formats)]);
       return { ok: true, message };
     } catch (error) {
-      return { ok: false, message: `Could not copy files: ${error.message || helperError.message}` };
+      return { ok: false, message: `Could not copy files: ${error.message}` };
     }
+  }
+
+  try {
+    await copyViaWindows(payload);
+    return { ok: true, message };
+  } catch (error) {
+    return { ok: false, message: `Could not copy files: ${error.message}` };
   }
 }
 
